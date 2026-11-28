@@ -1,0 +1,12 @@
+# secrets
+.env
+.env.*
+# caches, logs, backups
+__pycache__/
+*.pyc
+*.log
+*.bak
+*.bak*
+*.tmp
+# wireframe documents hold real app/customer data
+*.figcraft
