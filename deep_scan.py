@@ -388,3 +388,104 @@ def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
     (wf / "scan-wireframe.json").write_text(json.dumps(spec, indent=1), "utf-8")
     return {"routes": len(routes), "screens": len(spec["screens"]), "pressables": spec["deepScan"]["pressables"],
             "skipped": len(draft["screens"]) - len(routes), "draft": draft}
+
+
+def rescan_screens(app_id: str, names: list, say=print) -> dict:
+    """In-place rescan of specific screens (craftlas-scan rule: repair in place, never wipe other pages):
+    crawl only those routes, rebuild their frames at the same position, re-attach their links, and re-point every
+    link elsewhere that targeted the old frames. Also updates them in scan-wireframe.json."""
+    from repo_import import _linked_folder
+    from repo_scan import Engine, resolve_doc, _draw_top
+    cfg, folder = _linked_folder(app_id)
+    wp = cfg.get("webPreview") or {}
+    wf = folder / "wireframes"
+    spec_p = wf / "scan-wireframe.json"
+    full = json.loads(spec_p.read_text("utf-8"))
+    by = {s["name"]: s for s in full["screens"]}
+    meta = {s["name"]: {"route": s.get("route"), "file": s.get("source", "")} for s in full["screens"] if s.get("route")}
+    want = [n for n in names if n in by and by[n].get("route")]
+    if not want:
+        raise ValueError("None of those screens have a route to rescan.")
+    job = json.loads((wf / "deep-scan-job.json").read_text("utf-8"))
+    job.update({"routes": [{"name": n, "route": by[n]["route"], "file": by[n].get("source")} for n in want],
+                "resume": False, "probeTaps": wp.get("probeTaps", True)})
+    tmp = wf / "rescan"
+    tmp.mkdir(exist_ok=True)
+    job["shotsDir"] = str(tmp)
+    jp, op = tmp / "job.json", tmp / "out.json"
+    jp.write_text(json.dumps(job), "utf-8")
+    if op.exists():
+        op.unlink()
+    say(f"crawling {len(want)} screens")
+    subprocess.run(["node", str(HERE / "deep_scan_web.mjs"), str(jp), str(op)], cwd=str(HERE), check=False, timeout=3600)
+    crawl = json.loads(op.read_text("utf-8"))
+    ignore = [str(x).lower() for x in (wp.get("ignoreLabels") or [])]
+    for rr in crawl.get("routes") or []:
+        for nd in rr.get("nodes") or []:
+            if nd.get("press") and any(i in str(nd.get("label") or "").lower() for i in ignore):
+                nd["press"] = False
+    sp = build_spec(crawl, meta, crawl.get("viewport") or job.get("viewport") or {})
+    port = int(cfg.get("mcpPort") or 0)
+    wire = str(wf / f"{cfg.get('slug') or app_id}-complete-wireframe.figcraft")
+    e = Engine(port); doc = resolve_doc(port, wire, e)
+    pg = next(p for p in e.cmd(doc, "page.list") if p["name"] == "Scan · Screens")
+    e.cmd(doc, "page.select", {"id": pg["id"]})
+    tops = {c["name"].split(" · Unreviewed")[0]: c for c in e.tool("get_node", {"document": doc, "id": pg["id"], "depth": 1})["children"]}
+    remap, out = {}, []
+    for item in sp["screens"]:
+        nm = item["name"]
+        if nm not in want:
+            continue                                     # popups found on these screens are skipped here
+        item["source"] = by[nm].get("source") or item.get("source")
+        old = tops.get(nm)
+        x, y = (old.get("x", 0), old.get("y", 0)) if old else (0, 0)
+        if old:
+            e.cmd(doc, "edit.delete", {"ids": [old["id"]]})
+        stats = {"nodes": 0, "errors": [], "instances": 0}
+        _w, _h, fid = _draw_top(e, doc, item, x, y, stats, f" · Unreviewed · {item.get('confidence') or 'high'}")
+        if old:
+            remap[int(old["id"])] = int(fid)
+        out.append({"screen": nm, "frame": fid, "nodes": stats["nodes"], "errors": stats["errors"][:3]})
+        full["screens"] = [item if s["name"] == nm else s for s in full["screens"]]
+    tops2 = {c["name"].split(" · Unreviewed")[0]: int(c["id"]) for c in e.tool("get_node", {"document": doc, "id": pg["id"], "depth": 1})["children"]}
+    # own links
+    nl = 0
+    for o in out:
+        tree = e.tool("get_node", {"document": doc, "id": o["frame"], "depth": 16, "fields": ["name", "type"]})
+        flat = []
+        def walk(n):
+            for c in n.get("children") or []:
+                flat.append(c); walk(c)
+        walk(tree)
+        for ln in sp["links"]:
+            if not ln["from"].startswith(o["screen"] + " ›"):
+                continue
+            dest = o["frame"] if ln["to"] == "@self" else tops2.get(ln["to"])
+            if not dest:
+                continue
+            for nd in flat:
+                if nd.get("name") == ln["from"]:
+                    e.cmd(doc, "proto.interaction.add", {"id": int(nd["id"]), "trigger": {"type": "onClick"},
+                                                          "action": {"type": ln.get("action") or "navigate", "dest": dest}})
+                    nl += 1
+        o["links"] = sum(1 for ln in sp["links"] if ln["from"].startswith(o["screen"] + " ›"))
+    # re-point links elsewhere that targeted the old frames
+    rp = 0
+    if remap:
+        tree = e.tool("get_node", {"document": doc, "id": pg["id"], "depth": 16, "fields": ["name", "type", "interactions"]})
+        def walk2(n):
+            nonlocal rp
+            for c in n.get("children") or []:
+                for i, it in enumerate(c.get("interactions") or []):
+                    acts = it.get("actions") or []
+                    if any(int(a.get("dest") or 0) in remap for a in acts):
+                        e.cmd(doc, "proto.interaction.set", {"id": int(c["id"]), "index": i,
+                              "actions": [{**a, "dest": remap.get(int(a.get("dest") or 0), a.get("dest"))} for a in acts]})
+                        rp += 1
+                walk2(c)
+        walk2(tree)
+    full["links"] = [l for l in full["links"] if not any(l["from"].startswith(n + " ›") for n in want)] + \
+                    [l for l in sp["links"] if any(l["from"].startswith(n + " ›") for n in want)]
+    spec_p.write_text(json.dumps(full, indent=1), "utf-8")
+    e.tool("save_file", {"document": doc, "path": wire})
+    return {"screens": out, "linksAdded": nl, "repointed": rp}

@@ -69,6 +69,14 @@ function extract(arg) {
       }
     }
     let ownText = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim();
+    // A sentence with an inline styled word inside (<Text>…<Text bold>Profile</Text>…</Text>) is ONE text block:
+    // take the whole sentence and don't draw the inline word separately (it would land on top of the sentence).
+    const inlineKids = Array.from(el.children).filter((k) => getComputedStyle(k).display === 'inline' && k.textContent.trim());
+    let inlineMerged = false;
+    if (ownText && inlineKids.length && inlineKids.length === el.children.length) {
+      ownText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      inlineMerged = true;
+    }
     let isPlaceholder = false;
     if (!ownText && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
       ownText = (el.value || el.getAttribute('placeholder') || '').trim();
@@ -112,6 +120,7 @@ function extract(arg) {
       });
     }
     if (el.tagName === 'svg') return;
+    if (inlineMerged) return;
     for (const c of el.children) walk(c, myId, depth + 1, inPress || press, myClip, opacity);
   }
   const rootEl = rootSel ? (Array.from(document.querySelectorAll(rootSel)).pop() || document.body) : document.body;
@@ -123,7 +132,9 @@ process.on('unhandledRejection', (e) => { console.log('warn ' + (e && e.message 
 // Phone-frame mode (job.frame = {width, height, growTo}): the app renders itself inside a phone preview (its real mobile
 // header, tab bar and system buttons). The phone screen is found by its size, grown to fit the content, and is the root.
 const FRAME = job.frame && job.frame.width ? job.frame : null;
-const vp = FRAME ? { width: FRAME.width + 240, height: Math.round(FRAME.height * (FRAME.growTo || 3)) + 240 } : (job.viewport || { width: 390, height: 844 });
+// window height = phone height, so CSS like minHeight:'100vh' sizes like on a real phone (a tall window made such
+// screens stretch and the phone grow to the cap); only the phone screen element itself is grown to fit content
+const vp = FRAME ? { width: FRAME.width + 240, height: FRAME.height } : (job.viewport || { width: 390, height: 844 });
 const outVp = FRAME ? { width: FRAME.width, height: FRAME.height } : vp;
 async function prepPhone() {
   if (!FRAME) return null;
@@ -224,8 +235,15 @@ for (const r of job.routes) {
     if (job.shotsDir) {
       shot = path.join(job.shotsDir, (r.name || 'route').replace(/[^\w.-]+/g, '_') + '.png');
       if (phone) {
-        const clip = { x: phone.left, y: phone.top, width: phone.width, height: phone.height };
+        // the phone can be taller than the window: enlarge the window just for the shot, hide everything outside the
+        // phone (dev pills/overlays), shoot, then restore — element positions inside the phone don't change
+        await page.addStyleTag({ content: 'body *{visibility:hidden !important}[data-fc-screen],[data-fc-screen] *{visibility:visible !important}' }).catch(() => {});
+        await page.setViewportSize({ width: vp.width, height: Math.ceil(phone.top + phone.height + 4) }).catch(() => {});
+        await page.waitForTimeout(400);
+        const q = await page.locator('[data-fc-screen="1"]').first().boundingBox().catch(() => null);
+        const clip = q ? { x: q.x, y: q.y, width: q.width, height: q.height } : { x: phone.left, y: phone.top, width: phone.width, height: phone.height };
         await page.screenshot({ path: shot, clip }).catch(() => { shot = null; });
+        await page.setViewportSize(vp).catch(() => {});
       } else await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
     }
     if (phone) {                                    // positions relative to the phone screen
