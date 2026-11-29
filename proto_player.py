@@ -867,7 +867,7 @@ PROTO_PLAYER_JS = r"""(function(){
   window.__figcraftProtoPlayerV27 = true;
   window.__figcraftProtoPlayerV28 = true;
 
-  var PROXY_BASE = location.protocol === 'http:' ? 'http://152.53.242.150:8082' : 'https://aminra.xyz:8445';
+  var PROXY_BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
   var PORT_MAP = {
     8445: 'expo-ui', 8082: 'expo-ui',
     8451: 'hextech-shield-tv-dev', 8091: 'hextech-shield-tv-dev',

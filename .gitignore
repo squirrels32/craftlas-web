@@ -14,3 +14,6 @@ __pycache__/
 
 # dev environment local config
 apps_manifest.dev.json
+
+# your apps and server identity are local data, not code (see apps_manifest.example.json)
+apps_manifest.json

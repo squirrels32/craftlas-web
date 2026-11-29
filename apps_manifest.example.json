@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "hostDomain": "studio.example.com",
+  "hostIp": "203.0.113.10",
+  "downloadHttpsBase": "https://studio.example.com:8789/download",
+  "downloadHttpBase": "http://203.0.113.10:8790/download",
+  "apps": {
+    "my-app": {
+      "id": "my-app",
+      "manager": "app",
+      "displayName": "My App",
+      "slug": "my-app",
+      "directory": "/path/to/my-app",
+      "documentName": "My App \u2014 Complete Application Wireframes",
+      "mcpPort": 8820,
+      "collabPort": 47910,
+      "httpsPort": 8460,
+      "httpPort": 8100,
+      "systemdUnit": "figcraft-wireframe@my-app.service",
+      "releaseCommand": [
+        "./scripts/release.sh"
+      ]
+    }
+  }
+}

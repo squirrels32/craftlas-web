@@ -6,7 +6,7 @@
   window.__fcWbInspector = true;
   var APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : 'expo-ui';
   var PORT = Number(location.port) || 8445;
-  var BASE = location.protocol === 'http:' ? 'http://152.53.242.150:8082' : 'https://aminra.xyz:8445';
+  var BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
   var st = { id: 0, node: null, tab: 'design', hidden: false, lock: false, busy: false, key: '', sec: {} };
 
   function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }

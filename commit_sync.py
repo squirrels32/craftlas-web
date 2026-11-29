@@ -324,7 +324,7 @@ import re as _re
 import subprocess as _sp
 import threading as _th
 
-_RELEASE_CMDS = {"hextech-shield-tv-dev": ["shield-tv-ctl", "build-dev"]}
+_RELEASE_CMDS: dict = {}   # per-app release commands live in the apps manifest ("releaseCommand")
 
 
 def _release_file(folder: Path) -> Path:

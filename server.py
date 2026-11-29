@@ -25,8 +25,7 @@ MCP_PORT = 8788
 DOWNLOAD_DIR = Path("/root/output/figcraft").resolve()
 HTTPS_PORT = 8789
 HTTP_PORT = 8790
-TLS_CERT = "/etc/letsencrypt/live/aminra.xyz/fullchain.pem"
-TLS_KEY = "/etc/letsencrypt/live/aminra.xyz/privkey.pem"
+from host_config import TLS_CERT, TLS_KEY
 
 
 class PersistentFigCraftEngine:

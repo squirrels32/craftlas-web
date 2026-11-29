@@ -9,7 +9,7 @@
   var APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : 'expo-ui';
   if (APP === 'hextech-shield-tv') APP = 'hextech-shield-tv-dev';
   var PORT = Number(location.port) || 8445;
-  var BASE = location.protocol === 'http:' ? 'http://152.53.242.150:8082' : 'https://aminra.xyz:8445';
+  var BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
   var count = 0;
   // Pages mode: each workbench is a real page ("WB · name") shown on the main canvas. Trying it on Craftlas first.
   var PAGES = APP === 'figcraft_android';

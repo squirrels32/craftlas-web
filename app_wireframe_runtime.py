@@ -11,8 +11,8 @@ When switched OFF, catches SIGTERM, auto-saves any in-memory edits to both
 
 Provides in a single lightweight process:
   1. Streamable HTTP MCP Endpoint: `http://127.0.0.1:<mcpPort>/mcp` (+ `/health`)
-  2. Live FigCraft Multiplayer Session (`collab.share`): `152.53.242.150:<collabPort>`
-  3. Browser Live Session Studio: `https://aminra.xyz:<httpsPort>/` & `http://152.53.242.150:<httpPort>/`
+  2. Live FigCraft Multiplayer Session (`collab.share`): `<hostIp>:<collabPort>`
+  3. Browser Live Session Studio: `https://<hostDomain>:<httpsPort>/` & `http://<hostIp>:<httpPort>/`
 """
 import base64
 import html
@@ -39,8 +39,7 @@ MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(_
 SVCMON_ENV_PATH = Path("/root/service-monitor/.env")
 FIGCRAFT_CLI = "/usr/local/bin/figcraft-cli"
 PUBLIC_DIR = Path("/root/output/figcraft").resolve()
-TLS_CERT = "/etc/letsencrypt/live/aminra.xyz/fullchain.pem"
-TLS_KEY = "/etc/letsencrypt/live/aminra.xyz/privkey.pem"
+from host_config import HOST_DOMAIN, HOST_IP, TLS_CERT, TLS_KEY, DOWNLOAD_HTTPS_BASE, PROXY_HTTPS_PORT, PROXY_HTTP_PORT
 
 _svcmon_cfg_cache: dict | None = None
 
@@ -389,7 +388,7 @@ def inspect_git_state(target_dir: str) -> dict:
         "recentCommits": [],
         "remotes": [],
         "appDirectories": list_known_app_directories(),
-        "sshTarget": {"user": "root", "host": "aminra.xyz", "fallbackIp": "152.53.242.150", "port": 22},
+        "sshTarget": {"user": "root", "host": HOST_DOMAIN, "fallbackIp": HOST_IP, "port": 22},
     }
     if rc != 0:
         return base_info
@@ -15804,7 +15803,7 @@ class AppFigCraftEngine:
                     "command": "collab.share",
                     "params": {
                         "via": "local",
-                        "bind": "152.53.242.150",
+                        "bind": HOST_IP,
                         "port": int(self.cfg["collabPort"]),
                     },
                 },
@@ -15987,7 +15986,7 @@ class AppFigCraftEngine:
             "undoCount": len(undo_list),
             "collab": {
                 "status": peers.get("status"),
-                "address": peers.get("address") or f"152.53.242.150:{self.cfg['collabPort']}",
+                "address": peers.get("address") or f"{HOST_IP}:{self.cfg['collabPort']}",
                 "editCode": (peers.get("share") or {}).get("editCode") or peers.get("code"),
                 "viewCode": (peers.get("share") or {}).get("viewCode"),
                 "editLink": (peers.get("share") or {}).get("editLink") or peers.get("link"),
@@ -16039,9 +16038,9 @@ class AppFigCraftEngine:
 def build_studio_html(cfg: dict) -> str:
     slug = cfg["slug"]
     title = html.escape(cfg["documentName"])
-    collab_addr = f"152.53.242.150:{cfg['collabPort']}"
-    figcraft_dl = f"https://aminra.xyz:8789/download/{slug}-complete-wireframe.figcraft"
-    pdf_dl = f"https://aminra.xyz:8789/download/{slug}-complete-wireframes.pdf?inline=1"
+    collab_addr = f"{HOST_IP}:{cfg['collabPort']}"
+    figcraft_dl = f"{DOWNLOAD_HTTPS_BASE}/{slug}-complete-wireframe.figcraft"
+    pdf_dl = f"{DOWNLOAD_HTTPS_BASE}/{slug}-complete-wireframes.pdf?inline=1"
     fw_label = html.escape(cfg.get("frameworkLabel", "Application Wireframes"))
     studio_app_id_js = json.dumps(cfg.get("id", "expo-ui"))
     studio_app_mgr_js = json.dumps(cfg.get("manager") or ("convoy" if cfg.get("id") == "expo-ui" else "app"))
@@ -19606,7 +19605,7 @@ def build_studio_html(cfg: dict) -> str:
       if (window.FigCraftAndroid && window.FigCraftAndroid.downloadLatestApk) {{
         window.FigCraftAndroid.downloadLatestApk();
       }} else {{
-        window.location.href = "https://aminra.xyz:8789/download/FigCraftStudio.apk?t=" + Date.now();
+        window.location.href = location.protocol + "//" + location.hostname + ":8789/download/FigCraftStudio.apk?t=" + Date.now();
       }}
     }}
 
@@ -20890,7 +20889,7 @@ def build_studio_html(cfg: dict) -> str:
         const raw = JSON.parse(localStorage.getItem("figcraft_termux_ssh_v1") || "null");
         if (raw && raw.host) return raw;
       }} catch (_) {{}}
-      return {{ user: "root", host: "aminra.xyz", port: 22 }};
+      return {{ user: "root", host: location.hostname, port: 22 }};
     }}
 
     function promptTermuxSshSettings() {{
@@ -21472,9 +21471,9 @@ def make_mcp_handler(engine: AppFigCraftEngine):
                     "documentId": engine.doc_id,
                     "documentName": engine.doc_name,
                     "endpoint": f"http://127.0.0.1:{engine.cfg['mcpPort']}/mcp",
-                    "httpsStudio": f"https://aminra.xyz:{engine.cfg['httpsPort']}/",
-                    "httpStudio": f"http://152.53.242.150:{engine.cfg['httpPort']}/",
-                    "collabAddress": f"152.53.242.150:{engine.cfg['collabPort']}",
+                    "httpsStudio": f"https://{HOST_DOMAIN}:{engine.cfg['httpsPort']}/",
+                    "httpStudio": f"http://{HOST_IP}:{engine.cfg['httpPort']}/",
+                    "collabAddress": f"{HOST_IP}:{engine.cfg['collabPort']}",
                     "pid": engine._proc.pid if engine._proc else None,
                     "runtimeVersion": UI_BUILD_VERSION,
                 })
@@ -21710,7 +21709,7 @@ def main() -> None:
 
     sys.stderr.write(
         f"[figcraft:{cfg['slug']}] Live MCP http://127.0.0.1:{cfg['mcpPort']}/mcp | "
-        f"Studio https://aminra.xyz:{cfg['httpsPort']}/ | Collab 152.53.242.150:{cfg['collabPort']}\n"
+        f"Studio https://{HOST_DOMAIN}:{cfg['httpsPort']}/ | Collab {HOST_IP}:{cfg['collabPort']}\n"
     )
 
     while not stop_event.is_set():

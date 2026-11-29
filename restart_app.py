@@ -274,7 +274,7 @@ def _inspect_android_apk_info(app_cfg: dict, extra: dict, dl_https_base: str) ->
 
 def get_all_restart_statuses(expected_ui_ver: str | None = None) -> dict:
     manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
-    dl_https = manifest.get("downloadHttpsBase") or "https://aminra.xyz:8789/download"
+    dl_https = manifest.get("downloadHttpsBase") or "https://" + manifest.get("hostDomain", "localhost") + ":8789/download"
     exp_ver = expected_ui_ver or _read_expected_ui_version()
     runtime_mtime = RUNTIME_PY_PATH.stat().st_mtime if RUNTIME_PY_PATH.exists() else 0.0
     pm2_map = _get_pm2_map()
@@ -360,8 +360,8 @@ def get_all_restart_statuses(expected_ui_ver: str | None = None) -> dict:
             "httpsPort": https_port,
             "httpPort": http_port,
             "mcpPort": mcp_port,
-            "studioHttpsUrl": f"https://{manifest.get('hostDomain', 'aminra.xyz')}:{https_port}/",
-            "studioHttpUrl": f"http://{manifest.get('hostIp', '152.53.242.150')}:{http_port}/",
+            "studioHttpsUrl": f"https://{manifest.get('hostDomain', 'localhost')}:{https_port}/",
+            "studioHttpUrl": f"http://{manifest.get('hostIp', '127.0.0.1')}:{http_port}/",
             "studioOnline": studio_online,
             "runningUiVer": running_ui_ver,
             "expectedUiVer": exp_ver,
