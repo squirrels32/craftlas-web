@@ -58,6 +58,13 @@ def _detect_language(folder: Path) -> str:
     return "other"
 
 
+def install_agent_guide(wf_dir: Path) -> None:
+    """Write the generic, platform-agnostic wireframe agent guide into <repo>/wireframes/AGENTS.md (kept up to date)."""
+    tpl = Path(__file__).with_name("templates") / "WIREFRAMES_AGENTS.md"
+    if tpl.is_file():
+        (wf_dir / "AGENTS.md").write_text(tpl.read_text("utf-8"), "utf-8")
+
+
 def import_local_repo(name: str, path: str) -> dict:
     name = (name or "").strip()
     if not name or len(name) > 60:
@@ -98,6 +105,7 @@ def import_local_repo(name: str, path: str) -> dict:
     doc_name = f"{name} — Complete Application Wireframes"
     wf = Path(real) / "wireframes"
     wf.mkdir(exist_ok=True)
+    install_agent_guide(wf)
     slug = app_id
     fig = wf / f"{slug}-complete-wireframe.figcraft"
     if not fig.exists():
