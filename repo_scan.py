@@ -221,10 +221,10 @@ def _version_key(v: str):
 def toolchain_compat(fields: dict) -> list:
     """What this server has installed, compared with the app's stack. Lets the AI see when a newer version is available."""
     out = []
-    home = Path(os.environ.get("HOME", "/root"))
+    home = Path.home()
     gradle_dists = sorted((home / ".gradle" / "wrapper" / "dists").glob("gradle-*-bin"))
     gradle_vs = [re.sub(r"^gradle-|-bin$", "", d.name) for d in gradle_dists]
-    sdk = Path(os.environ.get("ANDROID_HOME", "/opt/android-sdk"))
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or __import__("host_config")._S.get("androidSdk") or str(Path.home() / "Android" / "Sdk"))
     platforms = sorted((int(p.name.split("-")[1]) for p in (sdk / "platforms").glob("android-*") if p.name.split("-")[1].isdigit()), reverse=True)
     if "buildTool" in fields:
         cur = re.sub(r"^Gradle\s*", "", str(fields["buildTool"]["value"]))

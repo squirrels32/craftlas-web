@@ -4,9 +4,10 @@ import json, os, re, socket, time, zipfile, io
 from pathlib import Path
 
 MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
-PUBLIC_DIR = Path("/root/output/figcraft")
-BACKUP_DIR = Path("/root/output/figcraft/backups")
-ALLOWED_ROOTS = ("/root/", "/home/")
+from host_config import OUTPUT_DIR, WORKSPACE_ROOTS  # noqa: E402
+PUBLIC_DIR = OUTPUT_DIR
+BACKUP_DIR = OUTPUT_DIR / "backups"
+ALLOWED_ROOTS = tuple(r.rstrip("/") + "/" for r in WORKSPACE_ROOTS)
 
 
 def _blank_figcraft(doc_name: str) -> bytes:
@@ -133,7 +134,7 @@ PROJECT_MARKERS = ["package.json", "build.gradle.kts", "build.gradle", "pubspec.
 
 def browse_dirs(path: str) -> dict:
     """Folders inside `path` for the manual folder picker. Only /root and /home, folders only."""
-    target = os.path.realpath(path or "/root")
+    target = os.path.realpath(path or WORKSPACE_ROOTS[0])
     if not target.startswith(ALLOWED_ROOTS) and target + "/" not in ALLOWED_ROOTS:
         raise ValueError("Browsing is limited to /root and /home.")
     if not os.path.isdir(target):
@@ -155,7 +156,7 @@ def browse_dirs(path: str) -> dict:
         if len(entries) >= 500:
             break
     parent = os.path.dirname(target)
-    if target in ("/root", "/home"):
+    if target in tuple(r.rstrip("/") for r in WORKSPACE_ROOTS):
         parent = None
     return {"path": target, "parent": parent, "entries": entries}
 

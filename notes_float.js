@@ -2,7 +2,7 @@
  * The toggle sits on the right side of the top header (body > header .hdr-right).
  * Notes are kept per application and saved as you type, in two places:
  *   - this browser (localStorage), written on every keystroke so nothing is lost on refresh / exit;
- *   - the server (/api/notes -> /root/output/figcraft/notes/<app>.md), so they follow you across devices
+ *   - the server (/api/notes -> <outputDir>/notes/<app>.md), so they follow you across devices
  *     and the agents working on this server can read them. */
 (function () {
   if (window.__fcNotesInit) return;
@@ -72,7 +72,7 @@
   }
 
   // ---- Names tab: your own names for elements (CSS selector -> name) ----
-  // Kept in this browser and on the server next to the notes (/root/output/figcraft/notes/<app>.names.md, JSON),
+  // Kept in this browser and on the server next to the notes (<outputDir>/notes/<app>.names.md, JSON),
   // so the agents working on this server use the same vocabulary.
   var NAMES_KEY = 'fc_names_v1:' + APP, NAMES_DIRTY_KEY = 'fc_names_dirty_v1:' + APP, TAB_KEY = 'fc_notes_tab_v1';
   var NAMES_APP = APP + '.names';
@@ -313,7 +313,7 @@
   window.fcNotesOpenNames = function () { openPanel(); setTab('names'); };
 
   // ---- Groups tab: named groups of eNames ----
-  // Stored like the names: this browser + the server (/root/output/figcraft/notes/<app>.groups.md, JSON [{name, members:[eName names]}]).
+  // Stored like the names: this browser + the server (<outputDir>/notes/<app>.groups.md, JSON [{name, members:[eName names]}]).
   var GROUPS_KEY = 'fc_groups_v1:' + APP, GROUPS_DIRTY_KEY = 'fc_groups_dirty_v1:' + APP;
   var GROUPS_APP = APP + '.groups';
   var groupsPushTimer = null, renamingGroup = -1;

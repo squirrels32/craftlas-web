@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-FigCraft Persistent MCP Server (Streamable HTTP on 127.0.0.1:8788)
-& Read-Only Public Wireframe Download Server (HTTPS :8789 / HTTP :8790).
+Shared MCP engine (Streamable HTTP) + read-only wireframe download server. Ports/paths come from settings.
 """
 import hashlib
 import html
@@ -18,13 +17,13 @@ import time
 import urllib.parse
 from pathlib import Path
 
-FIGCRAFT_CLI = "/usr/local/bin/figcraft-cli"
+from host_config import FIGCRAFT_CLI, OUTPUT_DIR, _S as _SRV  # noqa: E402
 MCP_HOST = "127.0.0.1"
-MCP_PORT = 8788
+MCP_PORT = int(_SRV.get("enginePort") or 8788)
 
-DOWNLOAD_DIR = Path("/root/output/figcraft").resolve()
-HTTPS_PORT = 8789
-HTTP_PORT = 8790
+DOWNLOAD_DIR = OUTPUT_DIR.resolve()
+HTTPS_PORT = int(_SRV.get("downloadHttpsPort") or 8789)
+HTTP_PORT = int(_SRV.get("downloadHttpPort") or 8790)
 from host_config import TLS_CERT, TLS_KEY
 
 

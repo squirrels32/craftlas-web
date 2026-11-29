@@ -13,8 +13,8 @@ Provides:
      - Never restarts protected `figcraft-mcp.service` (the shared collab engine) unless `confirm_protected=True`
 
 CLI Usage:
-  python3 /opt/figcraft-mcp/restart_app.py --status
-  python3 /opt/figcraft-mcp/restart_app.py <app_id> [--target studio|service|both]
+  python3 restart_app.py --status
+  python3 restart_app.py <app_id> [--target studio|service|both]
 """
 import argparse
 import json
@@ -28,8 +28,9 @@ import urllib.request
 from pathlib import Path
 
 MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
-RUNTIME_PY_PATH = Path("/opt/figcraft-mcp/app_wireframe_runtime.py")
-OUTPUT_DIR = Path("/root/output")
+from host_config import PM2_BIN, PM2_HOME, OUTPUT_DIR as _OUT  # noqa: E402
+RUNTIME_PY_PATH = Path(__file__).with_name("app_wireframe_runtime.py")
+OUTPUT_DIR = _OUT.parent
 
 
 def _pm2_viewer(app_id: str) -> str:
@@ -123,11 +124,11 @@ def _get_pm2_map() -> dict[str, dict]:
     out: dict[str, dict] = {}
     try:
         proc = subprocess.run(
-            ["/usr/local/bin/pm2", "jlist"],
+            [PM2_BIN, "jlist"],
             capture_output=True,
             text=True,
             timeout=4.0,
-            env={**os.environ, "PM2_HOME": "/root/.pm2"},
+            env={**os.environ, "PM2_HOME": PM2_HOME},
         )
         raw = proc.stdout or ""
         idx = raw.find("[")
@@ -428,10 +429,10 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
         elif _pm2_viewer(app_id):
             # Restart PM2 viewer safely without dropping protected :8788 multiplayer collab session
             subprocess.run(
-                ["/usr/local/bin/pm2", "restart", _pm2_viewer(app_id)],
+                [PM2_BIN, "restart", _pm2_viewer(app_id)],
                 check=True,
                 timeout=12.0,
-                env={**os.environ, "PM2_HOME": "/root/.pm2"},
+                env={**os.environ, "PM2_HOME": PM2_HOME},
             )
             restarted.append("pm2:figcraft-live-view")
             if confirm_protected:
@@ -439,7 +440,7 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
                 _wait_mcp_health(mcp_port, timeout_sec=8.0)
                 restarted.append(cfg["systemdUnit"])
             else:
-                warnings.append("Protected figcraft-mcp.service (:8788) kept alive to preserve live join codes; restarted figcraft-live-view (:8445).")
+                warnings.append("Protected shared engine kept alive to preserve live join codes; restarted figcraft-live-view (:8445).")
 
     # 2. Restart Paired Application Backend / Preview Service(s)
     if target in ("service", "both"):
@@ -457,10 +458,10 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
                 restarted.append(f"{unit} (scheduled)")
             elif mgr == "pm2":
                 subprocess.run(
-                    ["/usr/local/bin/pm2", "restart", unit],
+                    [PM2_BIN, "restart", unit],
                     check=True,
                     timeout=14.0,
-                    env={**os.environ, "PM2_HOME": "/root/.pm2"},
+                    env={**os.environ, "PM2_HOME": PM2_HOME},
                 )
                 restarted.append(f"pm2:{unit}")
             else:

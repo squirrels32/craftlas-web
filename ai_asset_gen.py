@@ -9,7 +9,7 @@ dropping them SIMULTANEOUSLY into:
      - Kotlin/Android (`app/src/main/res/drawable-nodpi/<slug>.png` -> `R.drawable.<slug>`)
      - React Native / Expo (`assets/generated/<slug>.png` -> `require('@/assets/generated/<slug>.png')`)
      - Python Web (`static/generated/<slug>.png` -> `/static/generated/<slug>.png`)
-  3. Persistent Studio & 20 TB Google Drive asset vault (`/root/gdrive-media/orchestrator-backups/generated-assets/`)
+  3. Optional backup vault copy (`<vault>/orchestrator-backups/generated-assets/`)
 
 Dual-Engine Support:
   - Engine A (Fast REST ~3s): Uses `GEMINI_API_KEY` ($40/mo Google AI Ultra Developer Credits) via Imagen 4 / Gemini Flash Image REST API when set.
@@ -31,11 +31,14 @@ from pathlib import Path
 
 from PIL import Image
 
-FIGCRAFT_ENV_PATH = Path("/opt/figcraft-mcp/.env")
-SVCMON_ENV_PATH = Path("/root/service-monitor/.env")
-PUBLIC_ASSETS_DIR = Path("/root/output/figcraft/assets")
-GDRIVE_ASSETS_DIR = Path("/root/gdrive-media/orchestrator-backups/generated-assets")
-AGY_BIN = "/root/.local/bin/agy"
+from host_config import OUTPUT_DIR, AI_BACKEND, _S as _SRV  # noqa: E402
+FIGCRAFT_ENV_PATH = Path(__file__).with_name(".env")
+SVCMON_ENV_PATH = Path(AI_BACKEND.get("envFile") or "/nonexistent")
+PUBLIC_ASSETS_DIR = OUTPUT_DIR / "assets"
+_VAULT_MOUNT = str((_SRV.get("vault") or {}).get("mount") or "")
+GDRIVE_ASSETS_DIR = Path(_VAULT_MOUNT or "/nonexistent") / "orchestrator-backups" / "generated-assets"
+AGY_BIN = str(_SRV.get("imageAgentBin") or __import__("shutil").which("agy") or "agy")
+_AGENT_DIR = str((_SRV.get("vault") or {}).get("agentDir") or "")
 
 ASSET_PRESETS: dict[str, dict] = {
     "icon": {
@@ -218,8 +221,8 @@ def _generate_via_ultra_agy(full_prompt: str, aspect_ratio: str, slug: str, out_
             timeout=95,
             env={
                 **os.environ,
-                "HOME": "/root",
-                "PATH": "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "HOME": str(Path.home()),
+                "PATH": str(Path.home() / ".local" / "bin") + ":" + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
                 "NO_COLOR": "1",
             },
         )
@@ -240,7 +243,7 @@ def _generate_via_ultra_agy(full_prompt: str, aspect_ratio: str, slug: str, out_
         found_path = Path(m.group(1)) if m else None
 
         if (not found_path or not found_path.is_file()) and cid:
-            bdir = Path("/root/.gemini/antigravity-cli/brain") / cid
+            bdir = Path(_AGENT_DIR or "/nonexistent") / "brain" / cid
             if bdir.is_dir():
                 imgs = sorted(
                     [p for p in bdir.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")],
@@ -362,7 +365,7 @@ def generate_ui_asset(
     # Mirror into 20 TB Google Drive backup folder if mounted
     gdrive_copy = None
     try:
-        if os.path.ismount("/root/gdrive-media"):
+        if _VAULT_MOUNT and os.path.ismount(_VAULT_MOUNT):
             gd_path = GDRIVE_ASSETS_DIR / app_id / f"{slug}.png"
             gd_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(pub_png, gd_path)

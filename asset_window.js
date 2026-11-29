@@ -11,7 +11,7 @@
   var BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
   var count = 0;
   // Pages mode: each workbench is a real page ("WB · name") shown on the main canvas. Trying it on Craftlas first.
-  var PAGES = APP === 'figcraft_android';
+  var PAGES = APP === (window.FC_SELF_APP || '');
   window.__fcWbPagesMode = PAGES;
   var PG = { pages: [], current: 0, main: [], loaded: false, busy: false, lastMain: 0, wasOn: null, renaming: false };
   var LASTWB = 'fcWbLastPage:' + APP;

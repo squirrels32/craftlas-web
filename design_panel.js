@@ -126,7 +126,7 @@
   var APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : '';
   var PORT = Number(location.port) || 8445;
   var BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
-  var READONLY = APP === 'figcraft_android'; // Craftlas never edits its own layouts
+  var READONLY = APP === (window.FC_SELF_APP || ''); // Craftlas never edits its own layouts
 
   var S = { id: 0, node: null, dismissedId: 0, token: 0, lastRev: null, busy: false };
 
@@ -1243,7 +1243,7 @@
   // Scan application (File menu): run phase 1 for the app open in this Studio, then show the stack for approval.
   async function scanCurrentApp() {
     var id = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || '';
-    if (!id || id === 'figcraft_android') { toast('Craftlas is the Studio itself. Open a linked app to scan it.', 'amber'); return; }
+    if (!id || id === (window.FC_SELF_APP || '')) { toast('Craftlas is the Studio itself. Open a linked app to scan it.', 'amber'); return; }
     try {
       var r = await fetch('/api/scan/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: id }) });
       var j = await r.json().catch(function () { return {}; });
@@ -1538,7 +1538,7 @@
       if (info) render(g); else load().then(function () { var g2 = document.getElementById('vpDevicesGrid'); if (g2 && info) render(g2); });
     });
     (function watch() { var g = document.getElementById('vpDevicesGrid'); if (!g) return setTimeout(watch, 800); mo.observe(g, { childList: true }); })();
-    if (APPID && APPID !== 'figcraft_android') load();
+    if (APPID && APPID !== (window.FC_SELF_APP || '')) load();
   })();
   window.fcOpenImportDialog = openImportDialog;
   // Opened from the hub's Tools → Code → Wireframe link (#code-to-wireframe): start at Import application

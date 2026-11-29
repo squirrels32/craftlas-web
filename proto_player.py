@@ -22,8 +22,9 @@ import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 
+from host_config import SELF_APP_ID, OUTPUT_DIR  # noqa: E402
 MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
-PUBLIC_DIR = Path("/root/output/figcraft")
+PUBLIC_DIR = OUTPUT_DIR
 
 _proto_png_cache: OrderedDict[tuple[int, int, str], bytes] = OrderedDict()
 _proto_bundle_cache: OrderedDict[tuple[int, int, int, int], bytes] = OrderedDict()
@@ -867,9 +868,9 @@ PROTO_PLAYER_JS = r"""(function(){
 
   var PROXY_BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
   var PORT_MAP = (function(){var A=window.FC_APPS||{},m={};Object.keys(A).forEach(function(k){(A[k].ports||[]).forEach(function(p){m[p]=k;});});return m;})();
-  var CUR_PORT = Number(location.port) || 8445;
+  var CUR_PORT = Number(location.port) || 0;
   var CUR_APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : (PORT_MAP[CUR_PORT] || '');
-  var IS_SELF_FC = CUR_APP === 'figcraft_android';
+  var IS_SELF_FC = CUR_APP === (window.FC_SELF_APP || '');
 
   ['proto-player-css-v13', 'proto-player-css-v14', 'proto-player-css-v15', 'proto-player-css-v16', 'proto-player-css-v17', 'proto-player-css-v18', 'proto-player-css-v19', 'proto-player-css-v20', 'proto-player-css-v21'].forEach(function(cid) {
     var oldEl = document.getElementById(cid);
@@ -2224,7 +2225,7 @@ PROTO_PLAYER_JS = r"""(function(){
   window.toggleCanvasBlockBuilder = function(ev, forceVal) {
     if (ev) { ev.preventDefault(); ev.stopPropagation(); }
     if (IS_SELF_FC && forceVal !== false) {
-      if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit FigCraft Studio itself', 'amber');
+      if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit FigCraft Studio itself', 'amber');
       return;
     }
     canvasBlkState.open = (typeof forceVal === 'boolean') ? forceVal : !canvasBlkState.open;
@@ -2245,7 +2246,7 @@ PROTO_PLAYER_JS = r"""(function(){
   window.fcCanvasPlaceBlock = async function(preset) {
     if (canvasBlkState.busy) return;
     if (IS_SELF_FC) {
-      if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit FigCraft Studio itself', 'amber');
+      if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit FigCraft Studio itself', 'amber');
       return;
     }
     var ctx = resolveCanvasPlacementContext();
@@ -4730,7 +4731,7 @@ PROTO_PLAYER_JS = r"""(function(){
       '',
       'My question: '
     ].filter(function(x) { return x !== ''; }).join('\n') + ' ';
-    var hub = 'http://' + location.hostname + ':8780/ai/master/orchestrator?prompt=' + encodeURIComponent(lines);
+    var hub = (window.FC_HUB_URL || '') + (String(window.FC_HUB_URL || '').indexOf('?') >= 0 ? '&' : '?') + 'prompt=' + encodeURIComponent(lines); if (!window.FC_HUB_URL) { alert('No AI workspace URL is set (setting: hubUrl).'); return; }
     window.open(hub, '_blank', 'noopener');
   };
 
@@ -4858,8 +4859,8 @@ PROTO_PLAYER_JS = r"""(function(){
 
   function guardSelfStudioEdit() {
     if (IS_SELF_FC) {
-      showBezelFeedback('🔒 Use Master Orchestrator (:8780) to edit FigCraft Studio itself');
-      if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit FigCraft Studio itself', 'amber');
+      showBezelFeedback('🔒 Use your main AI workspace to edit FigCraft Studio itself');
+      if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit FigCraft Studio itself', 'amber');
       return true;
     }
     return false;
@@ -5114,7 +5115,7 @@ PROTO_PLAYER_JS = r"""(function(){
   window.toggleProtoGeminiMenu = function(ev) {
     if (ev) { ev.preventDefault(); ev.stopPropagation(); }
     if (IS_SELF_FC) {
-      if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit FigCraft Studio itself', 'amber');
+      if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit FigCraft Studio itself', 'amber');
       return;
     }
     var gm = document.getElementById('ppTopGemMenu');
@@ -5461,7 +5462,7 @@ PROTO_PLAYER_JS = r"""(function(){
 
   window.openFcAiAssetModal = function(surface) {
     if (IS_SELF_FC) {
-      if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit FigCraft Studio itself', 'amber');
+      if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit FigCraft Studio itself', 'amber');
       return;
     }
     aiAssetState.surface = surface || 'canvas';
@@ -8052,7 +8053,7 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
     if path == "/api/proto/asset-preview" and method == "GET":
         aid = re.sub(r"[^a-zA-Z0-9_-]", "", (qs.get("appId", [""])[0] or ""))
         fn = os.path.basename(qs.get("file", [""])[0] or "")
-        p = Path("/root/output/figcraft/assets") / aid / fn
+        p = OUTPUT_DIR / "assets" / aid / fn
         if aid and fn.endswith(".png") and p.is_file():
             handler._send_bytes(200, "image/png", p.read_bytes())
         else:
@@ -8196,7 +8197,7 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
             if op == "send_to_workbench":
                 raw_ids = data.get("nodeIds") or []
                 wb_ids = [int(x) for x in raw_ids if int(x or 0) > 0]
-                extras = _wb_send(mcp_port, doc_id, cfg, wb_ids, make_copies=(app_id != "figcraft_android"))
+                extras = _wb_send(mcp_port, doc_id, cfg, wb_ids, make_copies=(app_id != SELF_APP_ID))
                 ep = _invalidate_port_cache(mcp_port)
                 full_payload = _build_full_unsynced_state_payload(mcp_port, doc_id, cfg)
                 full_payload.update(extras)
@@ -8466,8 +8467,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "move_node":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 node_id = int(data.get("nodeId") or 0)
                 dx = float(data.get("dx") or 0.0)
@@ -8493,8 +8494,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "resize_node":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 node_id = int(data.get("nodeId") or 0)
                 if node_id <= 0:
@@ -8519,8 +8520,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "create_block":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 preset = str(data.get("preset") or "button").strip().lower()
                 frame_id = int(data.get("frameId") or 0)
@@ -8542,8 +8543,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "generate_asset":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 preset = str(data.get("preset") or "icon").strip().lower()
                 prompt_txt = str(data.get("prompt") or "").strip()
@@ -8583,8 +8584,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "duplicate":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 node_id = int(data.get("nodeId") or 0)
                 frame_id = int(data.get("frameId") or 0)
@@ -8659,8 +8660,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "clone_to_canvas":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 source_nid = int(data.get("sourceNodeId") or 0)
                 target_pid = int(data.get("targetParentId") or 0)
@@ -8818,8 +8819,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "delete":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 node_id = int(data.get("nodeId") or 0)
                 frame_id = int(data.get("frameId") or 0)
@@ -8835,8 +8836,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op == "reorder":
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
+                if app_id == SELF_APP_ID:
+                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use your main AI workspace to edit FigCraft Studio itself."}')
                     return True
                 node_id = int(data.get("nodeId") or 0)
                 frame_id = int(data.get("frameId") or 0)

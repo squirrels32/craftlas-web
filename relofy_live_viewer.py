@@ -2,10 +2,10 @@
 """
 Central Studio proxy (Play bundles/renders for every app Studio) + the Studio of the app named by the
 "proxyAppId" setting in apps_manifest.json (default: the first pinned app).
-  - HTTPS: https://<hostDomain>:8445/   - HTTP: http://<hostIp>:8082/
-Attached to the persistent MCP engine at http://127.0.0.1:8788/mcp.
+  - HTTPS: https://<hostDomain>:<proxyHttpsPort>/   - HTTP: http://<hostIp>:<proxyHttpPort>/
+Attached to the shared MCP engine (setting server.engineMcpUrl).
 Shares the Fold 8 Multi-Touch + Component Isolation + Zero-Clutter HUD UI with
-`/opt/figcraft-mcp/app_wireframe_runtime.py` while keeping `figcraft-mcp.service` untouched.
+`app_wireframe_runtime.py` while keeping the shared engine untouched.
 """
 import base64
 import html
@@ -34,12 +34,13 @@ from app_wireframe_runtime import (  # noqa: E402
     resolve_effective_viewport,
 )
 
-MCP_URL = "http://127.0.0.1:8788/mcp"
+from host_config import ENGINE_MCP_URL as MCP_URL, OUTPUT_DIR, PROXY_HTTPS_PORT, PROXY_HTTP_PORT  # noqa: E402
+_ENGINE_PORT = int(MCP_URL.rsplit(":", 1)[1].split("/")[0])
 DOC_TARGET_SUBSTR = "Complete Application Wireframes"
 EVENTS_LOG = Path("/tmp/figcraft_live_events.json")
-FRAME_INDEX_PATH = Path("/root/output/figcraft/frame-index.json")
+FRAME_INDEX_PATH = OUTPUT_DIR / "frame-index.json"
 from host_config import TLS_CERT, TLS_KEY, HOST_DOMAIN, HOST_IP  # noqa: E402
-HTTPS_PORT = int(os.environ.get("FIGCRAFT_LIVE_HTTPS_PORT", "8445"))
+HTTPS_PORT = int(os.environ.get("FIGCRAFT_LIVE_HTTPS_PORT") or PROXY_HTTPS_PORT)
 HTTP_PORT = int(os.environ.get("FIGCRAFT_LIVE_HTTP_PORT", "8082"))
 
 _rpc_lock = threading.Lock()
@@ -65,14 +66,14 @@ def load_proxy_cfg() -> dict:
     except Exception:
         pass
     return {"id": "", "slug": "studio", "displayName": "Studio", "documentName": "Complete Application Wireframes",
-            "collabPort": 47900, "frameworkLabel": "Application Wireframes", "directory": "/root"}
+            "collabPort": 47900, "frameworkLabel": "Application Wireframes", "directory": str(Path.home())}
 
 
 _PCFG = load_proxy_cfg()
-_PDIR = str(_PCFG.get("directory") or "/root")
+_PDIR = str(_PCFG.get("directory") or Path.home())
 TRANSITIONS_MD_PATH = Path(_PDIR) / "wireframes" / "TRANSITIONS.md"
 PROJECT_FIGCRAFT = Path(_PDIR) / "wireframes" / f"{_PCFG.get('slug') or 'studio'}-complete-wireframe.figcraft"
-PUBLIC_FIGCRAFT = Path("/root/output/figcraft") / f"{_PCFG.get('slug') or 'studio'}-complete-wireframe.figcraft"
+PUBLIC_FIGCRAFT = OUTPUT_DIR / f"{_PCFG.get('slug') or 'studio'}-complete-wireframe.figcraft"
 
 
 STUDIO_HTML_BYTES = build_studio_html(load_proxy_cfg()).encode("utf-8")
@@ -209,7 +210,7 @@ def read_live_state(force: bool = False) -> dict:
             events = []
 
     undo_list = insp.get("history", {}).get("undo", [])
-    vp_ep = get_shared_viewport_epoch(8788)
+    vp_ep = get_shared_viewport_epoch(_ENGINE_PORT)
     rev_token = f"{doc_id}:{active_page_id}:{len(undo_list)}_v{vp_ep}:{selection_ids[0] if selection_ids else 0}"
     page_children = active_page_tree.get("children", [])
 
@@ -224,7 +225,7 @@ def read_live_state(force: bool = False) -> dict:
         "pages": pages_cmd,
         "pageTree": page_children,
         "pageBounds": page_bounds,
-        "activeViewport": resolve_effective_viewport(8788, page_children),
+        "activeViewport": resolve_effective_viewport(_ENGINE_PORT, page_children),
         "selection": selection_ids,
         "selectedNode": selected_node,
         "selectedTransitions": selected_transitions,

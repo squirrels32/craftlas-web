@@ -2,12 +2,12 @@
 """
 Master Orchestrator — 20 TB Google Drive Self-Healing Time Machine & APK Rollback Vault.
 
-Backed by `/root/gdrive-media` (`rclone-gdrive-media.service`).
+Backed by the vault mount set in settings (server.vault.mount).
 Provides:
   1. Immortal Brain, State, SQLite & Wireframe Time-Machine Snapshots:
-     `/root/gdrive-media/orchestrator-backups/snapshots/` + `index.json`
+     `<vault>/orchestrator-backups/snapshots/` + `index.json`
   2. 1-Tap Per-Application APK Rollback Vault:
-     `/root/gdrive-media/apk-releases/<app_id>/` + `releases.json`
+     `<vault>/apk-releases/<app_id>/` + `releases.json`
 
 CLI Usage:
   orchestrator-vault status [--app <app_id>] [--auto-sync]
@@ -34,17 +34,23 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-GDRIVE_MOUNT = Path("/root/gdrive-media")
+import json as _json
+try:
+    _V = (_json.loads(Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json")).read_text("utf-8")).get("server") or {}).get("vault") or {}
+except Exception:
+    _V = {}
+# Backup vault (optional): settings server.vault = {"mount", "outputDir", "extraDataDirs": [{"name","path"}], "agentDir"}
+GDRIVE_MOUNT = Path(_V.get("mount") or (Path.home() / "backup-vault"))
 BACKUP_ROOT = GDRIVE_MOUNT / "orchestrator-backups"
 SNAPSHOTS_DIR = BACKUP_ROOT / "snapshots"
 SNAPSHOT_INDEX = BACKUP_ROOT / "index.json"
 APK_VAULT_ROOT = GDRIVE_MOUNT / "apk-releases"
 
 MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
-OUTPUT_DIR = Path("/root/output")
+OUTPUT_DIR = Path(_V.get("outputDir") or (Path.home() / "output"))
 FIGCRAFT_PUB_DIR = OUTPUT_DIR / "figcraft"
-SVCMON_DATA_DIR = Path("/root/service-monitor/data")
-AGY_DIR = Path("/root/.gemini/antigravity-cli")
+SVCMON_DATA_DIR = Path(_V.get("hubDataDir") or "/nonexistent")
+AGY_DIR = Path(_V.get("agentDir") or "/nonexistent")
 
 
 # Canonical live APK deployment map for 1-tap archive & rollback
@@ -184,7 +190,7 @@ def _slugify(val: str, fallback: str = "snap") -> str:
 def create_snapshot(reason: str = "manual", label: str = "", keep: int = 30) -> dict:
     mnt = ensure_gdrive_mounted(auto_start=True)
     if not mnt["mounted"]:
-        raise RuntimeError("Google Drive (/root/gdrive-media) is not mounted. Check rclone-gdrive-media.service.")
+        raise RuntimeError(f"Backup vault ({GDRIVE_MOUNT}) is not mounted.")
 
     SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc)
@@ -205,7 +211,7 @@ def create_snapshot(reason: str = "manual", label: str = "", keep: int = 30) -> 
         stage = Path(tmp_root_str) / snap_id
         stage.mkdir(parents=True, exist_ok=True)
 
-        # 1. Service Monitor / Master Orchestrator state (/root/service-monitor/data & .env metadata)
+        # 1. Hub state (settings server.vault.hubDataDir)
         sm_dst = stage / "service_monitor_data"
         if SVCMON_DATA_DIR.is_dir():
             shutil.copytree(
@@ -332,7 +338,7 @@ def create_snapshot(reason: str = "manual", label: str = "", keep: int = 30) -> 
 def restore_snapshot(snapshot_id: str, scope: str = "wireframes") -> dict:
     mnt = ensure_gdrive_mounted(auto_start=True)
     if not mnt["mounted"]:
-        raise RuntimeError("Google Drive (/root/gdrive-media) is not mounted.")
+        raise RuntimeError(f"Backup vault ({GDRIVE_MOUNT}) is not mounted.")
 
     scope = (scope or "wireframes").strip().lower()
     if scope not in ("wireframes", "threads", "full"):
@@ -373,7 +379,7 @@ def restore_snapshot(snapshot_id: str, scope: str = "wireframes") -> dict:
                 for f in wf_pub.iterdir():
                     if f.is_file():
                         shutil.copy2(f, FIGCRAFT_PUB_DIR / f.name)
-                        restored_items.append(f"/root/output/figcraft/{f.name}")
+                        restored_items.append(str(FIGCRAFT_PUB_DIR / f.name))
             wf_projs = stage / "wireframes" / "projects"
             if wf_projs.is_dir():
                 for app_dir in wf_projs.iterdir():
@@ -394,7 +400,7 @@ def restore_snapshot(snapshot_id: str, scope: str = "wireframes") -> dict:
             if sm_src.is_dir():
                 SVCMON_DATA_DIR.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(sm_src, SVCMON_DATA_DIR, dirs_exist_ok=True)
-                restored_items.append("/root/service-monitor/data/*")
+                restored_items.append(str(SVCMON_DATA_DIR) + "/*")
 
             agy_src = stage / "antigravity"
             if (agy_src / "conversation_summaries.db").is_file():
@@ -431,7 +437,7 @@ def archive_apk(
 ) -> dict:
     mnt = ensure_gdrive_mounted(auto_start=True)
     if not mnt["mounted"]:
-        raise RuntimeError("Google Drive (/root/gdrive-media) is not mounted.")
+        raise RuntimeError(f"Backup vault ({GDRIVE_MOUNT}) is not mounted.")
 
     target = APK_TARGETS.get(app_id)
     if not target:
@@ -527,7 +533,7 @@ def sync_all_apks(only_app_id: str = "") -> dict:
 def rollback_apk(app_id: str, release_id: str) -> dict:
     mnt = ensure_gdrive_mounted(auto_start=True)
     if not mnt["mounted"]:
-        raise RuntimeError("Google Drive (/root/gdrive-media) is not mounted.")
+        raise RuntimeError(f"Backup vault ({GDRIVE_MOUNT}) is not mounted.")
 
     target = APK_TARGETS.get(app_id)
     if not target:

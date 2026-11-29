@@ -19,7 +19,43 @@
       "systemdUnit": "figcraft-wireframe@my-app.service",
       "releaseCommand": [
         "./scripts/release.sh"
-      ]
+      ],
+      "pinned": true,
+      "assetDir": "assets/generated"
     }
-  }
+  },
+  "selfAppId": "craftlas",
+  "hubUrl": "",
+  "proxyAppId": "my-app",
+  "server": {
+    "outputDir": "./data/output",
+    "workspaceRoots": [
+      "/home/me"
+    ],
+    "cliPath": "figcraft-cli",
+    "pm2Path": "pm2",
+    "pm2Home": "~/.pm2",
+    "engineMcpUrl": "http://127.0.0.1:8788/mcp",
+    "enginePort": 8788,
+    "downloadHttpsPort": 8789,
+    "downloadHttpPort": 8790,
+    "androidSdk": "~/Android/Sdk",
+    "aiBackend": {
+      "url": "",
+      "envFile": "",
+      "port": 0,
+      "user": "",
+      "password": ""
+    },
+    "consoleExtraDirs": [],
+    "vault": {
+      "mount": "",
+      "outputDir": "",
+      "hubDataDir": "",
+      "agentDir": ""
+    },
+    "imageAgentBin": "agy"
+  },
+  "proxyHttpsPort": 8445,
+  "proxyHttpPort": 8082
 }

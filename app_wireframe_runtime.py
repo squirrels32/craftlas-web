@@ -6,7 +6,7 @@ Runs ONLY when switched ON via `systemctl start figcraft-wireframe@<app_id>.serv
 (or toggled from the Service & App Monitor / AI Workspace UI).
 When switched OFF, catches SIGTERM, auto-saves any in-memory edits to both
 `<project>/wireframes/<slug>-complete-wireframe.figcraft` and
-`/root/output/figcraft/<slug>-complete-wireframe.figcraft`, cleanly closes
+`<outputDir>/<slug>-complete-wireframe.figcraft`, cleanly closes
 `figcraft-cli mcp`, and exits so 0 MB RAM and 0.0% CPU are used while idle.
 
 Provides in a single lightweight process:
@@ -36,10 +36,10 @@ import urllib.request
 from pathlib import Path
 
 MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
-SVCMON_ENV_PATH = Path("/root/service-monitor/.env")
-FIGCRAFT_CLI = "/usr/local/bin/figcraft-cli"
-PUBLIC_DIR = Path("/root/output/figcraft").resolve()
-from host_config import HOST_DOMAIN, HOST_IP, TLS_CERT, TLS_KEY, DOWNLOAD_HTTPS_BASE, PROXY_HTTPS_PORT, PROXY_HTTP_PORT
+from host_config import (HOST_DOMAIN, HOST_IP, TLS_CERT, TLS_KEY, DOWNLOAD_HTTPS_BASE, PROXY_HTTPS_PORT, PROXY_HTTP_PORT,
+                         OUTPUT_DIR, FIGCRAFT_CLI, AI_BACKEND, CONSOLE_EXTRA_DIRS, WORKSPACE_ROOTS, SELF_APP_ID)
+SVCMON_ENV_PATH = Path(AI_BACKEND.get("envFile") or "/nonexistent")
+PUBLIC_DIR = OUTPUT_DIR.resolve()
 
 _svcmon_cfg_cache: dict | None = None
 
@@ -48,9 +48,9 @@ def get_svcmon_config() -> dict:
     global _svcmon_cfg_cache
     if _svcmon_cfg_cache is not None:
         return _svcmon_cfg_cache
-    port = 8780
-    user = "admin"
-    pw = "changeme"
+    port = int(AI_BACKEND.get("port") or 0)
+    user = str(AI_BACKEND.get("user") or "admin")
+    pw = str(AI_BACKEND.get("password") or "")
     try:
         if SVCMON_ENV_PATH.exists():
             for raw in SVCMON_ENV_PATH.read_text("utf-8").splitlines():
@@ -74,7 +74,7 @@ def get_svcmon_config() -> dict:
 
 def svcmon_request(method: str, api_path: str, payload_bytes: bytes | None = None, timeout: int = 35) -> tuple[int, str, bytes]:
     cfg = get_svcmon_config()
-    url = f"http://127.0.0.1:{cfg['port']}{api_path}"
+    url = (str(AI_BACKEND.get("url") or "").rstrip("/") or f"http://127.0.0.1:{cfg['port']}") + api_path
     headers = {"Authorization": cfg["auth"], "Accept": "application/json"}
     if payload_bytes is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
@@ -115,9 +115,9 @@ def _resolve_studio_scope_for_handler(handler, studio_cfg: dict | None = None) -
     try:
         manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
         apps = manifest.get("apps") or {}
-        # Allow native offline fallback dialog on :8445/:8082 to specify the offline studio id
+        # Allow the native offline fallback dialog on the central proxy ports to specify the offline studio id
         offline_id = str(handler.headers.get("X-FigCraft-Offline-Studio") or "").strip()
-        if port in (8445, 8082) and offline_id and offline_id in apps:
+        if port in (PROXY_HTTPS_PORT, PROXY_HTTP_PORT) and offline_id and offline_id in apps:
             c = apps[offline_id]
             aid = str(c["id"])
             return str(c.get("manager") or "app"), aid, str(c.get("displayName") or aid)
@@ -132,17 +132,17 @@ def _resolve_studio_scope_for_handler(handler, studio_cfg: dict | None = None) -
 
 
 def handle_gemini_http_route(handler, method: str, parsed, qs: dict, render_png_fn, studio_cfg: dict | None = None) -> bool:
-    """Strictly per-app scoped /api/gemini/* proxy to Service Monitor Antigravity Orchestrator (:8780)."""
+    """Strictly per-app scoped /api/gemini/* proxy to the configured AI backend."""
     path = parsed.path
     if not path.startswith("/api/gemini/"):
         return False
 
     scoped_mgr, scoped_id, scoped_disp = _resolve_studio_scope_for_handler(handler, studio_cfg=studio_cfg)
     scoped_key = f"{scoped_mgr}:{scoped_id}"
-    is_self_figcraft = scoped_id == "figcraft_android"
+    is_self_figcraft = scoped_id == SELF_APP_ID
     self_lock_msg = (
         "Craftlas cannot modify its own layouts here. "
-        "Use the Master Orchestrator conversation (:8780/ai/master/orchestrator) to modify Craftlas."
+        "Use the main AI workspace to modify Craftlas."
     )
 
     try:
@@ -356,11 +356,7 @@ def list_known_app_directories() -> list[dict]:
                 out.append({"id": cfg["id"], "label": cfg["displayName"], "dir": d})
     except Exception:
         pass
-    for extra_id, extra_lbl, extra_d in [
-        ("figcraft_android", "Craftlas", "/root/projects/figcraft_android"),
-        ("service-monitor", "Service Monitor (:8780)", "/root/service-monitor"),
-        ("figcraft-mcp", "Craftlas Runtime (/opt/figcraft-mcp)", "/opt/figcraft-mcp"),
-    ]:
+    for extra_id, extra_lbl, extra_d in [(x.get("id"), x.get("label"), x.get("dir")) for x in CONSOLE_EXTRA_DIRS]:
         if extra_d not in seen and os.path.isdir(extra_d):
             seen.add(extra_d)
             out.append({"id": extra_id, "label": extra_lbl, "dir": extra_d})
@@ -368,7 +364,7 @@ def list_known_app_directories() -> list[dict]:
 
 
 def inspect_git_state(target_dir: str) -> dict:
-    cwd = target_dir if (target_dir and os.path.isdir(target_dir)) else "/root/projects"
+    cwd = target_dir if (target_dir and os.path.isdir(target_dir)) else WORKSPACE_ROOTS[0]
     rc, top_out, _ = _run_git_cmd(cwd, ["rev-parse", "--show-toplevel"])
     base_info = {
         "ok": True,
@@ -1163,8 +1159,8 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
           var APP_META_BY_ID = window.FC_APPS || {};
           var SCOPED_META = APP_META_BY_ID[DETECTED_APP_ID] || { manager: 'app', id: DETECTED_APP_ID, label: DETECTED_APP_ID };
           var SCOPED_KEY = SCOPED_META.manager + ':' + SCOPED_META.id;
-          var IS_SELF_FIGCRAFT = DETECTED_APP_ID === 'figcraft_android';
-          var VP_STORAGE_KEY = 'fc_vp_override_' + (Number(location.port) || 8445);
+          var IS_SELF_FIGCRAFT = DETECTED_APP_ID === (window.FC_SELF_APP || '');
+          var VP_STORAGE_KEY = 'fc_vp_override_' + (Number(location.port) || 0);
 
           var VP_KNOWN_PRESETS = [
             { id: 'mobile-portrait', label: 'Mobile Portrait', w: 390, h: 844, aspect: '9:19.5' },
@@ -1417,7 +1413,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                       return new Response(JSON.stringify({
                         ok: true,
                         selfEditLocked: true,
-                        lockMessage: 'Craftlas cannot modify its own layouts here. Use Master Orchestrator (:8780) to modify Craftlas.',
+                        lockMessage: 'Craftlas cannot modify its own layouts here. Use your main AI workspace to modify Craftlas.',
                         turns: [],
                         availableConversations: [],
                         running: null
@@ -1425,7 +1421,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                     }
                     return new Response(JSON.stringify({
                       ok: false,
-                      error: 'Craftlas cannot modify its own layouts here. Use Master Orchestrator (:8780) to modify Craftlas.'
+                      error: 'Craftlas cannot modify its own layouts here. Use your main AI workspace to modify Craftlas.'
                     }), { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
                   }
                   if (/\/api\/gemini\/thread(?:\?|$)/.test(u)) {
@@ -1471,18 +1467,18 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                     return baseFetch(u, Object.assign({}, init, { body: JSON.stringify(gBody) }));
                   }
                 }
-                if (u && /\/api\/studios\/(list|wake|restart(?:-status)?)(?:\?|$)/.test(u) && !/(:8445|:8082)\/api\/studios\//.test(u)) {
+                if (u && /\/api\/studios\/(list|wake|restart(?:-status)?)(?:\?|$)/.test(u) && !window.__fcIsProxyUrl(u)) {
                   var qIdx = u.indexOf('/api/studios/');
                   return baseFetch(CENTRAL_PROXY_BASE + u.slice(qIdx), init);
                 }
                 if (u && /\/api\/viewport\/apply(?:\?|$)/.test(u)) {
-                  var curPort = Number(location.port) || 8445;
+                  var curPort = Number(location.port) || 0;
                   var bodyObj = {};
                   if (init && typeof init.body === 'string') {
                     try { bodyObj = JSON.parse(init.body); } catch (_) {}
                   }
                   bodyObj.studioPort = curPort;
-                  var targetApplyUrl = (curPort !== 8445 && curPort !== 8082 && !/(:8445|:8082)\/api\/viewport\/apply/.test(u))
+                  var targetApplyUrl = (!window.__fcIsProxyPort(curPort) && !window.__fcIsProxyUrl(u))
                     ? (CENTRAL_PROXY_BASE + '/api/viewport/apply')
                     : u;
                   var resp = await baseFetch(targetApplyUrl, {
@@ -2141,7 +2137,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 if (m) wh = [Number(m[1]), Number(m[2]), m[1]+'×'+m[2]];
               }
               if (!wh) return;
-              var port = Number(location.port) || 8445;
+              var port = Number(location.port) || 0;
               fetch(location.origin + '/api/viewport/apply', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -2280,14 +2276,14 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               '<span class="gem-run-dot' + (wasRunning ? ' running' : '') + '" id="gemHdrDot"' + (IS_SELF_FIGCRAFT ? ' style="display:none;"' : '') + '></span>';
             btnGem.classList.toggle('is-self-locked', Boolean(IS_SELF_FIGCRAFT));
             btnGem.title = IS_SELF_FIGCRAFT
-              ? '🔒 Self-Layout Locked · Edit Craftlas via Master Orchestrator (:8780)'
+              ? '🔒 Self-Layout Locked · Edit Craftlas via your main AI workspace'
               : 'Gemini Canvas Copilot — Direct Live Antigravity Thread';
             btnGem.setAttribute('aria-label', btnGem.title);
             if (IS_SELF_FIGCRAFT) {
               btnGem.onclick = function(ev) {
                 if (ev) ev.stopPropagation();
                 if (typeof showStudioToast === 'function') {
-                  showStudioToast('🔒 Self-Layout Locked — use Master Orchestrator (:8780) to edit Craftlas', 'amber');
+                  showStudioToast('🔒 Self-Layout Locked — use your main AI workspace to edit Craftlas', 'amber');
                 }
                 if (typeof window.toggleGeminiDrawer === 'function') window.toggleGeminiDrawer();
               };
@@ -2650,7 +2646,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 actions += '<button type="button" onclick="window.restartTargetApplication(\'' + DETECTED_APP_ID + '\', \'service\', this)" style="height:28px;padding:0 11px;border-radius:7px;border:1px solid #f59e0b;background:rgba(245,158,11,0.22);color:#fef08a;font-size:11.5px;font-weight:700;cursor:pointer;">↻ Restart Server</button>';
               }
               if (needApkUpdate && apk && apk.apkDownloadUrl) {
-                if (DETECTED_APP_ID === 'figcraft_android' && typeof triggerApkDownloadOrUpdate === 'function') {
+                if (DETECTED_APP_ID === (window.FC_SELF_APP || '') && typeof triggerApkDownloadOrUpdate === 'function') {
                   actions += '<button type="button" onclick="triggerApkDownloadOrUpdate()" style="height:28px;padding:0 11px;border-radius:7px;border:1px solid #34d399;background:rgba(16,185,129,0.20);color:#a7f3d0;font-size:11.5px;font-weight:700;cursor:pointer;">⬇ Install APK v' + escSafe(apk.serverVersionName) + '</button>';
                 } else {
                   actions += '<a href="' + escSafe(apk.apkDownloadUrl) + '" style="height:28px;padding:0 11px;border-radius:7px;border:1px solid #34d399;background:rgba(16,185,129,0.20);color:#a7f3d0;font-size:11.5px;font-weight:700;text-decoration:none;display:inline-flex;align-items:center;">⬇ Update APK</a>';
@@ -2687,14 +2683,14 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               window.__latestRestartMap = rmap;
               var items = (data && data.list) ? data.list : [];
               // The Studio itself is not a target: keep the target list empty for it.
-              items = items.filter(function(i) { return i.id !== 'figcraft_android'; });
+              items = items.filter(function(i) { return i.id !== (window.FC_SELF_APP || ''); });
               var cntEl = document.getElementById('appsSwitchCount');
               if (cntEl) cntEl.textContent = items.length + ' Studios';
               items.sort(function(a, b) {
                 if (a.pinned && !b.pinned) return -1;
                 if (b.pinned && !a.pinned) return 1;
-                if (a.id === 'figcraft_android') return -1;
-                if (b.id === 'figcraft_android') return 1;
+                if (a.id === (window.FC_SELF_APP || '')) return -1;
+                if (b.id === (window.FC_SELF_APP || '')) return 1;
                 return String(a.displayName || '').localeCompare(String(b.displayName || ''));
               });
               if (!items.length) {
@@ -2706,7 +2702,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 var rinfo = rmap[item.id] || {};
                 var needsR = Boolean(rinfo.requiresRestart);
                 var dotCol = needsR ? '#fbbf24' : (item.isLive ? '#34d399' : '#64748b');
-                var isSelfRow = item.id === 'figcraft_android';
+                var isSelfRow = item.id === (window.FC_SELF_APP || '');
                 var badgeTxt = isSelfRow ? '' : needsR ? 'RESTART REQ' : (item.isLive ? (':' + item.httpsPort) : 'WAKE');
                 var badgeCol = needsR ? '#fbbf24' : (item.isLive ? '#34d399' : '#64748b');
                 var safeId = String(item.id).replace(/'/g, "\\'");
@@ -3311,7 +3307,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var el = document.getElementById('gemTargetPills');
               if (!el) return;
               if (IS_SELF_FIGCRAFT) {
-                el.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;font-size:11px;font-weight:700;">🔒 Self-Layout Locked · Edit via Master Orchestrator (:8780)</span>';
+                el.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;font-size:11px;font-weight:700;">🔒 Self-Layout Locked · Edit via your main AI workspace</span>';
               } else {
                 el.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.42);color:#6ee7b7;font-size:11px;font-weight:700;">🔒 Scoped to ' + escSafe(SCOPED_META.label) + '</span>';
               }
@@ -3330,17 +3326,17 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var gInp = document.getElementById('gemInput');
               if (gInp) {
                 gInp.disabled = true;
-                gInp.placeholder = 'Craftlas layouts can only be edited from Master Orchestrator (:8780)…';
+                gInp.placeholder = 'Craftlas layouts can only be edited from your main AI workspace…';
               }
               var gSend = document.getElementById('gemSendBtn');
               if (gSend) gSend.disabled = true;
               var gBox = document.getElementById('gemMessages');
               if (gBox) {
-                gBox.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="' + (window.FC_HUB_URL || '#') + '" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>';
+                gBox.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="' + (window.FC_HUB_URL || '#') + '" target="_blank" style="color:#38bdf8;">AI workspace</a>) to modify Craftlas.</div>';
               }
               window.openGeminiWithContext = function() {
                 if (typeof showStudioToast === 'function') {
-                  showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
+                  showStudioToast('Use your main AI workspace to edit Craftlas itself', 'amber');
                 }
               };
             } else {
@@ -4929,7 +4925,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                     '<span class="gem-title" id="gemHdrAgentTitle">Claude</span>' +
                     '<span class="gem-scope-pill' + (IS_SELF_FIGCRAFT ? ' locked' : '') + '" id="gemScopePill">' +
                       '<span class="gem-scope-dot"></span>' +
-                      '<span class="gem-scope-text" id="gemPhaseBadge">' + escSafe(IS_SELF_FIGCRAFT ? 'Locked (:8780)' : appLabel) + '</span>' +
+                      '<span class="gem-scope-text" id="gemPhaseBadge">' + escSafe(IS_SELF_FIGCRAFT ? 'Locked' : appLabel) + '</span>' +
                     '</span>' +
                   '</div>' +
                   '<div class="gem-hdr-ctrls">' +
@@ -4976,7 +4972,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 '<footer class="gem-composer"' + (IS_SELF_FIGCRAFT ? ' style="opacity:0.55;pointer-events:none;"' : '') + '>' +
                   '<div class="gem-composer-box">' +
                     '<div id="gemAttachmentStrip" style="display:none;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>' +
-                    '<textarea class="gem-input" id="gemInput" rows="2" placeholder="' + escSafe(IS_SELF_FIGCRAFT ? 'Edit Craftlas from Master Orchestrator (:8780)…' : ('Message Gemini for ' + appLabel + '...')) + '"' + (IS_SELF_FIGCRAFT ? ' disabled' : '') + '></textarea>' +
+                    '<textarea class="gem-input" id="gemInput" rows="2" placeholder="' + escSafe(IS_SELF_FIGCRAFT ? 'Edit Craftlas from your main AI workspace…' : ('Message Gemini for ' + appLabel + '...')) + '"' + (IS_SELF_FIGCRAFT ? ' disabled' : '') + '></textarea>' +
                     '<div class="gem-composer-actions">' +
                       '<span class="gem-enter-hint">Press <kbd>Enter</kbd> to send</span>' +
                       '<div class="gem-composer-btns">' +
@@ -5344,7 +5340,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
             window.openGeminiWithContext = function(withSnapshot) {
               if (IS_SELF_FIGCRAFT) {
-                if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
+                if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit Craftlas itself', 'amber');
                 return;
               }
               gemDismissedCtx['target-node'] = false;
@@ -5456,7 +5452,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               if (dot) dot.classList.toggle('running', running);
               if (stopBtn) stopBtn.style.display = running ? 'inline-flex' : 'none';
               if (phaseEl) {
-                phaseEl.textContent = IS_SELF_FIGCRAFT ? 'Locked (:8780)' : appLabel;
+                phaseEl.textContent = IS_SELF_FIGCRAFT ? 'Locked' : appLabel;
               }
             };
 
@@ -5464,7 +5460,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var box = document.getElementById('gemMessages');
               if (!box) return;
               if (IS_SELF_FIGCRAFT) {
-                box.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="' + (window.FC_HUB_URL || '#') + '" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>';
+                box.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="' + (window.FC_HUB_URL || '#') + '" target="_blank" style="color:#38bdf8;">AI workspace</a>) to modify Craftlas.</div>';
                 window.syncGemRunStatusUi();
                 return;
               }
@@ -5715,7 +5711,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               document.head.appendChild(bCss);
             }
 
-            var BRANCH_KEY = 'fc_gem_branch_mode_' + (Number(location.port) || 8445);
+            var BRANCH_KEY = 'fc_gem_branch_mode_' + (Number(location.port) || 0);
             var curBranchMode = 'wireframe';
             try {
               var savedB = sessionStorage.getItem(BRANCH_KEY);
@@ -5732,9 +5728,9 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
             window.buildGemBranchDirectiveLine = function(mode) {
               if (mode === 'app') {
-                return '[FigCraft Branch Directive — APPLY_TO_APP: Implement the selected wireframe design or requested UI change into the target application\'s real sourceFiles (resolved via lookup_layer.py) AND keep the .figcraft wireframe in sync (save_file both project and /root/output/figcraft .figcraft paths). Check python3 /opt/figcraft-mcp/restart_app.py --status and clearly flag if a service restart or Android APK rebuild/install is required.]\n';
+                return '[FigCraft Branch Directive — APPLY_TO_APP: Implement the selected wireframe design or requested UI change into the target application\'s real sourceFiles AND keep the .figcraft wireframe in sync (save_file both project). Check the Studio restart status and clearly flag if a service restart or Android APK rebuild/install is required.]\n';
               }
-              return '[FigCraft Branch Directive — WIREFRAME_ONLY: Create or modify ONLY .figcraft wireframe layers and prototype links via FigCraft MCP + lookup_layer.py (refresh lookup_layer.py if layers change, and save_file both project and /root/output/figcraft .figcraft paths). Make ZERO edits to application source code, services, or APK builds.]\n';
+              return '[FigCraft Branch Directive — WIREFRAME_ONLY: Create or modify ONLY .figcraft wireframe layers and prototype links via FigCraft MCP + lookup_layer.py (refresh lookup_layer.py if layers change, and save_file both project). Make ZERO edits to application source code, services, or APK builds.]\n';
             };
 
             function ensureHeaderBranchPill() {
@@ -5867,7 +5863,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             var prevOpenGemCtx = window.openGeminiWithContext;
             window.openGeminiWithContext = function(withSnapshot, branchMode) {
               if (IS_SELF_FIGCRAFT) {
-                if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
+                if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit Craftlas itself', 'amber');
                 return;
               }
               if (branchMode === 'wireframe' || branchMode === 'app') {
@@ -5969,7 +5965,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             if (window.__multiAssetRegisterV26Installed) return;
             window.__multiAssetRegisterV26Installed = true;
 
-            var REG_KEY = 'fc_asset_register_' + (Number(location.port) || 8445);
+            var REG_KEY = 'fc_asset_register_' + (Number(location.port) || 0);
             var regState = {
               activeBucket: 'from',
               fromItems: [],
@@ -6645,7 +6641,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var btn = document.getElementById('fcrBtnMoveNow');
               if (btn) { btn.disabled = true; btn.textContent = 'Moving…'; }
               try {
-                var curPort = Number(location.port) || 8445;
+                var curPort = Number(location.port) || 0;
                 var res = await fetch(CENTRAL_PROXY_BASE + '/api/proto/mutate', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -6680,7 +6676,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var ids = regState.fromItems.map(function(x) { return x.id; });
               var payload = {
                 appId: DETECTED_APP_ID,
-                studioPort: Number(location.port) || 8445,
+                studioPort: Number(location.port) || 0,
                 op: 'batch_set',
                 nodeIds: ids,
                 batchOp: mode === 'delete' ? 'delete' : 'set',
@@ -9567,7 +9563,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                   }
 
                   if (IS_SELF_FIGCRAFT) {
-                    if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
+                    if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit Craftlas itself', 'amber');
                     return;
                   }
 
@@ -10139,7 +10135,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               window.fcPasteContextItem = async function(item) {
                 if (!item) return;
                 if (IS_SELF_FIGCRAFT) {
-                  if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
+                  if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit Craftlas itself', 'amber');
                   return;
                 }
                 var iso = (typeof isolatedRootNode !== 'undefined' && isolatedRootNode) ? isolatedRootNode : null;
@@ -11771,7 +11767,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     appId: DETECTED_APP_ID,
-                    studioPort: Number(location.port) || 8445,
+                    studioPort: Number(location.port) || 0,
                     op: 'resize_node',
                     nodeId: st.node.id,
                     newWidth: Number(st.newW.toFixed(1)),
@@ -13532,7 +13528,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             window.openGeminiForHighlightedAsset = function(nodeId, ev) {
               if (ev) { ev.preventDefault(); ev.stopPropagation(); }
               if (IS_SELF_FIGCRAFT) {
-                if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
+                if (typeof showStudioToast === 'function') showStudioToast('Use your main AI workspace to edit Craftlas itself', 'amber');
                 return;
               }
               var target = findAnyNodeById(nodeId) || ((typeof currentSelectedNode !== 'undefined' && currentSelectedNode) ? currentSelectedNode : null);
@@ -14013,7 +14009,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
               payload.appId = appId();
 
-              payload.studioPort = Number(location.port) || 8445;
+              payload.studioPort = Number(location.port) || 0;
 
               try {
 
@@ -14416,7 +14412,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     appId: effAppId,
-                    studioPort: Number(location.port) || 8445,
+                    studioPort: Number(location.port) || 0,
                     op: 'send_to_workbench',
                     nodeIds: [nid]
                   })
@@ -15334,7 +15330,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
     # Notes window (notes_float.js): one plain-text file per application, readable by agents on this server.
     if path == "/api/notes" and method in ("GET", "POST"):
         try:
-            notes_dir = Path("/root/output/figcraft/notes")
+            notes_dir = OUTPUT_DIR / "notes"
             if method == "GET":
                 app_id = str((qs.get("app") or [""])[0])
                 data = {}
@@ -15487,7 +15483,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             if path == "/api/console/exec":
                 cwd = str(data.get("cwd") or default_dir).strip()
                 if not os.path.isdir(cwd):
-                    cwd = default_dir if os.path.isdir(default_dir) else "/root"
+                    cwd = default_dir if os.path.isdir(default_dir) else WORKSPACE_ROOTS[0]
                 cmd = str(data.get("command") or "").strip()
                 if not cmd:
                     handler._send_bytes(400, "application/json", b'{"ok":false,"error":"Empty command"}')
@@ -15505,7 +15501,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                         timeout=timeout_sec,
                         env={
                             **os.environ,
-                            "HOME": "/root",
+                            "HOME": str(Path.home()),
                             "TERM": "xterm-256color",
                             "GIT_TERMINAL_PROMPT": "0",
                             "PAGER": "cat",
@@ -16047,7 +16043,7 @@ def build_studio_html(cfg: dict) -> str:
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"/>
   <title>{title} · Developer Canvas &amp; Preview Workspace</title>
-  <script>window.FC_APPS = {fc_apps_js}; window.FC_HUB_URL = {fc_hub_js};</script>
+  <script>window.FC_SELF_APP = {json.dumps(SELF_APP_ID)}; window.FC_APPS = {fc_apps_js}; window.FC_HUB_URL = {fc_hub_js}; window.FC_PROXY_HTTPS_PORT = {PROXY_HTTPS_PORT}; window.FC_PROXY_HTTP_PORT = {PROXY_HTTP_PORT}; window.__fcIsProxyPort = function(p) {{ p = Number(p); return p === window.FC_PROXY_HTTPS_PORT || p === window.FC_PROXY_HTTP_PORT; }}; window.__fcIsProxyUrl = function(u) {{ u = String(u || ''); return u.indexOf(':' + window.FC_PROXY_HTTPS_PORT + '/') >= 0 || u.indexOf(':' + window.FC_PROXY_HTTP_PORT + '/') >= 0; }};</script>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
@@ -19539,7 +19535,7 @@ def build_studio_html(cfg: dict) -> str:
         const res = await fetch("/api/studios/list", {{ cache: "no-store" }});
         const data = await res.json();
         // The Studio itself is not a target: leave it out of the list.
-        const items = ((data && data.list) ? data.list : []).filter(i => i.id !== "figcraft_android");
+        const items = ((data && data.list) ? data.list : []).filter(i => i.id !== (window.FC_SELF_APP || ""));
         const cntEl = document.getElementById("appsSwitchCount");
         if (cntEl) cntEl.textContent = items.length + " Studios";
         if (!items.length) {{
@@ -19550,8 +19546,8 @@ def build_studio_html(cfg: dict) -> str:
         items.sort((a, b) => {{
           if (a.pinned && !b.pinned) return -1;
           if (b.pinned && !a.pinned) return 1;
-          if (a.id === "figcraft_android") return -1;
-          if (b.id === "figcraft_android") return 1;
+          if (a.id === (window.FC_SELF_APP || "")) return -1;
+          if (b.id === (window.FC_SELF_APP || "")) return 1;
           return String(a.displayName || "").localeCompare(String(b.displayName || ""));
         }});
         box.innerHTML = items.map(item => {{
@@ -19892,7 +19888,7 @@ def build_studio_html(cfg: dict) -> str:
     // Direct Gemini 4 Carbon Live Thread Integration (Strictly Scoped Per-App!)
     // =========================================================================
     const CLEAN_STUDIO_LABEL = (STUDIO_APP_DISP || STUDIO_APP_ID || "Application").replace(/\\s*\\([^)]*\\)\\s*$/, "");
-    const IS_SELF_FIGCRAFT_STUDIO = STUDIO_APP_ID === "figcraft_android";
+    const IS_SELF_FIGCRAFT_STUDIO = STUDIO_APP_ID === (window.FC_SELF_APP || "");
     const GEM_TARGETS = [
       {{
         key: `${{STUDIO_APP_MGR}}:${{STUDIO_APP_ID}}`,
@@ -19923,7 +19919,7 @@ def build_studio_html(cfg: dict) -> str:
       const phaseEl = document.getElementById("gemPhaseBadge");
       const subBar = document.getElementById("gemSubBar");
       if (pill) pill.classList.toggle("locked", IS_SELF_FIGCRAFT_STUDIO);
-      if (phaseEl) phaseEl.textContent = IS_SELF_FIGCRAFT_STUDIO ? "Locked (:8780)" : CLEAN_STUDIO_LABEL;
+      if (phaseEl) phaseEl.textContent = IS_SELF_FIGCRAFT_STUDIO ? "Locked" : CLEAN_STUDIO_LABEL;
       if (subBar) subBar.style.display = IS_SELF_FIGCRAFT_STUDIO ? "none" : "flex";
     }}
 
@@ -20333,7 +20329,7 @@ def build_studio_html(cfg: dict) -> str:
       if (dot) dot.classList.toggle("running", running);
       if (stopBtn) stopBtn.style.display = running ? "inline-flex" : "none";
       if (phaseEl) {{
-        phaseEl.textContent = IS_SELF_FIGCRAFT_STUDIO ? "Locked (:8780)" : CLEAN_STUDIO_LABEL;
+        phaseEl.textContent = IS_SELF_FIGCRAFT_STUDIO ? "Locked" : CLEAN_STUDIO_LABEL;
       }}
     }}
     window.syncGemRunStatusUi = syncGemRunStatusUi;
@@ -20422,7 +20418,7 @@ def build_studio_html(cfg: dict) -> str:
       const box = document.getElementById("gemMessages");
       if (!box) return;
       if (IS_SELF_FIGCRAFT_STUDIO) {{
-        box.innerHTML = `<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="${{window.FC_HUB_URL || '#'}}" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>`;
+        box.innerHTML = `<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="${{window.FC_HUB_URL || '#'}}" target="_blank" style="color:#38bdf8;">AI workspace</a>) to modify Craftlas.</div>`;
         syncGemRunStatusUi();
         return;
       }}
@@ -20749,8 +20745,8 @@ def build_studio_html(cfg: dict) -> str:
       const dirLine = (typeof window.buildGemBranchDirectiveLine === "function")
         ? window.buildGemBranchDirectiveLine(bMode)
         : (bMode === "app"
-          ? "[FigCraft Branch Directive — APPLY_TO_APP: Implement the selected wireframe design or requested UI change into the target application's real sourceFiles (resolved via lookup_layer.py) AND keep the .figcraft wireframe in sync (save_file both project and /root/output/figcraft .figcraft paths). Check python3 /opt/figcraft-mcp/restart_app.py --status and clearly flag if a service restart or Android APK rebuild/install is required.]\\n"
-          : "[FigCraft Branch Directive — WIREFRAME_ONLY: Create or modify ONLY .figcraft wireframe layers and prototype links via FigCraft MCP + lookup_layer.py (refresh lookup_layer.py if layers change, and save_file both project and /root/output/figcraft .figcraft paths). Make ZERO edits to application source code, services, or APK builds.]\\n");
+          ? "[FigCraft Branch Directive — APPLY_TO_APP: Implement the selected wireframe design or requested UI change into the target application's real sourceFiles AND keep the .figcraft wireframe in sync (save_file both project). Check the Studio restart status and clearly flag if a service restart or Android APK rebuild/install is required.]\\n"
+          : "[FigCraft Branch Directive — WIREFRAME_ONLY: Create or modify ONLY .figcraft wireframe layers and prototype links via FigCraft MCP + lookup_layer.py (refresh lookup_layer.py if layers change, and save_file both project). Make ZERO edits to application source code, services, or APK builds.]\\n");
       const parts = [`Branch="${{bCode}}"`, `Studio="${{STUDIO_APP_DISP}}" (${{window.location.origin}})`];
       if (gemIncludeContext) {{
         const pgLabel = (document.getElementById("activePageLabel") || {{}}).textContent || "";
@@ -20873,7 +20869,7 @@ def build_studio_html(cfg: dict) -> str:
     // =========================================================================
     // Built-In Interactive Console, Git Branch Inspector & Termux Auto-SSH
     // =========================================================================
-    let consoleCwd = STUDIO_APP_DIR || "/root";
+    let consoleCwd = STUDIO_APP_DIR || "";
     let latestGitState = null;
     let consoleHistory = [];
     let consoleHistIdx = -1;
@@ -20903,7 +20899,7 @@ def build_studio_html(cfg: dict) -> str:
     }}
 
     function launchTermuxToAppDir(useConsoleCwd) {{
-      const targetDir = (useConsoleCwd && consoleCwd) ? consoleCwd : (STUDIO_APP_DIR || consoleCwd || "/root/projects/figcraft_android");
+      const targetDir = (useConsoleCwd && consoleCwd) ? consoleCwd : (STUDIO_APP_DIR || consoleCwd || "");
       if (window.FigCraftAndroid && window.FigCraftAndroid.openTermuxSsh) {{
         window.FigCraftAndroid.openTermuxSsh(targetDir, STUDIO_APP_DISP || "FigCraft Studio");
         return;
@@ -21414,7 +21410,7 @@ def build_studio_html(cfg: dict) -> str:
     detectDeviceCapabilities();
     connectGeminiSse();
     loadGitStatus(false);
-    // Always load live studio-upgrade.js from central :8445/:8082 proxy first (with local fallback) so UI hotfixes apply across all studios without daemon restarts!
+    // Always load live studio-upgrade.js from the central proxy first (with local fallback) so UI hotfixes apply across all studios without daemon restarts!
     (function(){{
       var base = window.location.origin;
       var s = document.createElement("script");
