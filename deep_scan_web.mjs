@@ -218,6 +218,16 @@ for (const r of job.routes) {
       }
     }
     const data = await page.evaluate(extract, phone ? { max: job.maxNodes || 1400, root: '[data-fc-screen="1"]' } : (job.maxNodes || 1400));
+    // Screenshot NOW, in exactly the state the elements were read in (icon crops are cut from it by position).
+    // Taking it after the tap probe reloaded the page shifted the layout and every icon crop was off.
+    let shot = null;
+    if (job.shotsDir) {
+      shot = path.join(job.shotsDir, (r.name || 'route').replace(/[^\w.-]+/g, '_') + '.png');
+      if (phone) {
+        const clip = { x: phone.left, y: phone.top, width: phone.width, height: phone.height };
+        await page.screenshot({ path: shot, clip }).catch(() => { shot = null; });
+      } else await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
+    }
     if (phone) {                                    // positions relative to the phone screen
       for (const nd of data.nodes) { nd.x = Math.round(nd.x - phone.left); nd.y = Math.round(nd.y - phone.top); }
       data.scrollHeight = Math.round(phone.height);
@@ -255,12 +265,6 @@ for (const r of job.routes) {
         } catch (e) { n.tap = { result: 'error' }; }
       }
       await page.goto(url, { waitUntil: 'networkidle', timeout: 45000 }).catch(() => {});
-    }
-    let shot = null;
-    if (job.shotsDir) {
-      shot = path.join(job.shotsDir, (r.name || 'route').replace(/[^\w.-]+/g, '_') + '.png');
-      if (FRAME) { await prepPhone(); await page.locator('[data-fc-screen="1"]').first().screenshot({ path: shot }).catch(() => { shot = null; }); }
-      else await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
     }
     if (grown) { await page.setViewportSize(vp).catch(() => {}); }
     // Native chrome pass: some apps draw their bottom tab bar only in a mobile/preview mode. Open the route in that

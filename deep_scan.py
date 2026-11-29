@@ -370,6 +370,12 @@ def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
         raise RuntimeError(f"The headless crawl failed (exit {rc}) before rendering any screen.")
     crawl = json.loads(op.read_text("utf-8"))
     vp = crawl.get("viewport") or vp                 # phone-frame mode reports the phone screen size
+    ignore = [str(x).lower() for x in (wp.get("ignoreLabels") or [])]   # dev-tool buttons that aren't part of the app
+    if ignore:
+        for rr in crawl.get("routes") or []:
+            for nd in rr.get("nodes") or []:
+                if nd.get("press") and any(i in str(nd.get("label") or "").lower() for i in ignore):
+                    nd["press"] = False
     spec = build_spec(crawl, meta, vp)
     try:
         if wp.get("frame"):
