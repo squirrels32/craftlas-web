@@ -139,8 +139,12 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                 if txt:
                     fs_ = n.get("fontSize") or 14
                     lh_ = round(n.get("lineHeight") or fs_ * 1.3)
-                    node["children"] = [{"type": "text", "name": txt[:40], "x": 0, "y": max(0, round((h - lh_) / 2)), "w": w, "h": lh_,
-                                         "text": txt, "fontSize": fs_, "bold": False, "color": _hex(n.get("color")) or "#94A3B8"}]
+                    pl_ = int(f.get("padL") or 0)               # the field's own inner padding (text never touches the edge)
+                    tnode = {"type": "text", "name": txt[:40], "x": pl_, "y": max(0, round((h - lh_) / 2)), "w": max(10, w - 2 * pl_), "h": lh_,
+                             "text": txt, "fontSize": fs_, "bold": False, "color": _hex(n.get("color")) or "#94A3B8"}
+                    if f.get("align") in ("center", "right"):
+                        tnode["align"] = f["align"]
+                    node["children"] = [tnode]
                 st = n.get("fill_state") or {}
                 if st.get("result") == "state" and st.get("nodes"):
                     sname = f"{name} › {lab} · filled"

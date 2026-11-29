@@ -120,7 +120,8 @@ function extract(arg) {
         testId: el.getAttribute('data-testid') || null,
         field: isField ? { type: (el.type || 'text').toLowerCase(), placeholder: el.getAttribute('placeholder') || '',
                            name: el.getAttribute('name') || '', autocomplete: el.getAttribute('autocomplete') || '',
-                           inputMode: el.getAttribute('inputmode') || '', label: el.getAttribute('aria-label') || '' } : null,
+                           inputMode: el.getAttribute('inputmode') || '', label: el.getAttribute('aria-label') || '',
+                           padL: Math.round(parseFloat(cs.paddingLeft) || 0), align: cs.textAlign } : null,
       });
     }
     if (el.tagName === 'svg') return;
