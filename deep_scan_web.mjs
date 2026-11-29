@@ -103,7 +103,8 @@ function extract(arg) {
     let myId = parentId;
     if (draws) {
       myId = ++id;
-      if (press) el.setAttribute('data-fcds', String(myId));   // lets the crawler tap it later
+      const isField = (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|hidden|file|range|color)$/i.test(el.type || '')) || el.tagName === 'TEXTAREA';
+      if (press || isField) el.setAttribute('data-fcds', String(myId));   // lets the crawler tap/type into it later
       out.push({
         id: myId, parent: parentId, depth, tag: el.tagName.toLowerCase(),
         x: Math.round(r.left), y: Math.round(r.top + window.scrollY), w: Math.round(r.width), h: Math.round(r.height),
@@ -117,6 +118,9 @@ function extract(arg) {
         fill: bg, stroke: bc, strokeWidth: bw || 0, radius: Math.round(radius), image: !!img, svg: el.tagName === 'svg',
         press, href: el.getAttribute('href') || null, label: el.getAttribute('aria-label') || null,
         testId: el.getAttribute('data-testid') || null,
+        field: isField ? { type: (el.type || 'text').toLowerCase(), placeholder: el.getAttribute('placeholder') || '',
+                           name: el.getAttribute('name') || '', autocomplete: el.getAttribute('autocomplete') || '',
+                           inputMode: el.getAttribute('inputmode') || '', label: el.getAttribute('aria-label') || '' } : null,
       });
     }
     if (el.tagName === 'svg') return;
@@ -249,6 +253,64 @@ for (const r of job.routes) {
     if (phone) {                                    // positions relative to the phone screen
       for (const nd of data.nodes) { nd.x = Math.round(nd.x - phone.left); nd.y = Math.round(nd.y - phone.top); }
       data.scrollHeight = Math.round(phone.height);
+    }
+    // Field probe: for each text field, type a realistic sample value on a fresh copy of the page and capture the whole
+    // screen afterwards (enabled buttons, suggestions, extra fields) — drawn as a "filled" state frame in the wireframe.
+    if (job.probeFields !== false) {
+      const sample = (f) => {
+        const k = [f.type, f.placeholder, f.name, f.autocomplete, f.inputMode, f.label].join(' ').toLowerCase();
+        if (/email/.test(k)) return 'alex.morgan@example.com';
+        if (/tel|phone|mobile/.test(k)) return '(512) 555-0142';
+        if (/pass/.test(k)) return 'Sample-pass-123';
+        if (/otp|code|pin|verif/.test(k)) return '123456';
+        if (/zip|postal/.test(k)) return '78701';
+        if (/(address|street|pickup|drop|from|to\b|location|city)/.test(k)) return '200 Congress Ave, Austin, TX';
+        if (/(price|amount|budget|\$|number|qty|quantity|year)/.test(k) || f.type === 'number' || f.inputMode === 'numeric' || f.inputMode === 'decimal') return '250';
+        if (/date/.test(k) || f.type === 'date') return '2026-12-15';
+        if (/search|filter|find/.test(k) || f.type === 'search') return 'Austin';
+        if (/(name|full name|first|last)/.test(k)) return 'Alex Morgan';
+        if (/(url|website|link)/.test(k) || f.type === 'url') return 'https://example.com';
+        return 'Sample text';
+      };
+      const fields = data.nodes.filter((n) => n.field).slice(0, job.maxFields || 6);
+      for (const n of fields) {
+        try {
+          await page.goto(url, { waitUntil: 'networkidle', timeout: 45000 }).catch(() => {});
+          await page.waitForTimeout(700);
+          for (const d of (job.dismiss || [])) {
+            const loc = page.locator(`[aria-label="${d}"]`).or(page.getByText(d, { exact: true })).first();
+            if (await loc.isVisible().catch(() => false)) await loc.click({ timeout: 2000 }).catch(() => {});
+          }
+          const ph = await prepPhone();
+          await page.evaluate(extract, ph ? { max: job.maxNodes || 1400, root: '[data-fc-screen="1"]' } : (job.maxNodes || 1400));
+          const el = page.locator(`[data-fcds="${n.id}"]`).first();
+          if (!(await el.isVisible().catch(() => false))) { n.fill_state = { result: 'not-found' }; continue; }
+          const value = sample(n.field);
+          const before = page.url();
+          await el.click({ timeout: 2500 }).catch(() => {});
+          await el.fill('').catch(() => {});
+          await el.pressSequentially(value, { delay: 15 }).catch(() => {});
+          await page.waitForTimeout(job.fieldWaitMs || 1500);
+          const ph2 = FRAME ? await page.locator('[data-fc-screen="1"]').first().boundingBox().catch(() => null) : null;
+          const after = await page.evaluate(extract, ph2 ? { max: job.maxNodes || 1400, root: '[data-fc-screen="1"]' } : (job.maxNodes || 1400));
+          if (ph2) for (const nd of after.nodes) { nd.x = Math.round(nd.x - ph2.x); nd.y = Math.round(nd.y - ph2.y); }
+          let fshot = null;
+          if (job.shotsDir) {
+            fshot = path.join(job.shotsDir, (r.name || 'route').replace(/[^\w.-]+/g, '_') + `__field${n.id}.png`);
+            if (ph2) {
+              await page.addStyleTag({ content: 'body *{visibility:hidden !important}[data-fc-screen],[data-fc-screen] *{visibility:visible !important}' }).catch(() => {});
+              await page.setViewportSize({ width: vp.width, height: Math.ceil(ph2.y + ph2.height + 4) }).catch(() => {});
+              await page.waitForTimeout(300);
+              const q3 = await page.locator('[data-fc-screen="1"]').first().boundingBox().catch(() => null) || ph2;
+              await page.screenshot({ path: fshot, clip: { x: q3.x, y: q3.y, width: q3.width, height: q3.height } }).catch(() => { fshot = null; });
+              await page.setViewportSize(vp).catch(() => {});
+            }
+            else await page.screenshot({ path: fshot }).catch(() => { fshot = null; });
+          }
+          n.fill_state = { result: page.url() !== before ? 'navigate' : 'state', value, nodes: after.nodes, shot: fshot,
+                     height: ph2 ? Math.round(ph2.height) : null };
+        } catch (e) { n.fill_state = { result: 'error' }; }
+      }
     }
     // Tap probe: tap each hotspot on a fresh copy of the page and record where it goes (exact navigation targets).
     if (job.probeTaps) {

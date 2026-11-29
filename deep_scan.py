@@ -87,8 +87,9 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
     screens, links, n_press = [], [], 0
     route_to_screen = {m["route"]: name for name, m in screens_meta.items()}
     overlays = []                       # (overlay frame name, dialog nodes) found by the tap probe
+    field_states = []                   # (state frame name, nodes, screenshot, parent screen, back-target) from the field probe
 
-    def convert(name, nodes, W, H):
+    def convert(name, nodes, W, H, shot=None):
         nonlocal n_press
         kids = {}
         for n in nodes:
@@ -118,12 +119,39 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                 # real icons are small and on screen; a huge or off-screen vector is a decoration (a crop would be wrong)
                 if n["w"] > 96 or n["h"] > 96 or n["x"] < 0 or n["y"] < 0 or n["x"] + n["w"] > W:
                     return None
-                img = _crop_icon(r.get("shot"), n, name)
+                img = _crop_icon(shot, n, name)
                 if img:
                     return {"type": "image", "name": n.get("label") or "icon", "x": x, "y": y, "w": w, "h": h, "path": img}
                 return None
             ch = [c for c in (conv(k, n["x"], n["y"], depth + 1) for k in kids.get(n["id"], [])) if c]
             txt = re.sub(r"[-]", "", n.get("text") or "").strip()
+            if n.get("field") and not n.get("press"):
+                f = n["field"]
+                lab = (f.get("label") or f.get("placeholder") or f.get("name") or "text field")[:30]
+                nm = uniq(f"Input · {lab}")
+                node = {"type": "frame", "name": f"{name} › {nm}", "x": x, "y": y, "w": w, "h": h}
+                if _hex(n.get("fill")):
+                    node["fill"] = n["fill"]
+                if _hex(n.get("stroke")):
+                    node["stroke"] = n["stroke"]
+                if n.get("radius"):
+                    node["radius"] = n["radius"]
+                if txt:
+                    fs_ = n.get("fontSize") or 14
+                    lh_ = round(n.get("lineHeight") or fs_ * 1.3)
+                    node["children"] = [{"type": "text", "name": txt[:40], "x": 0, "y": max(0, round((h - lh_) / 2)), "w": w, "h": lh_,
+                                         "text": txt, "fontSize": fs_, "bold": False, "color": _hex(n.get("color")) or "#94A3B8"}]
+                st = n.get("fill_state") or {}
+                if st.get("result") == "state" and st.get("nodes"):
+                    sname = f"{name} › {lab} · filled"
+                    if not any(fs[0] == sname for fs in field_states):
+                        field_states.append((sname, st["nodes"], st.get("shot"), name, st.get("height")))
+                    links.append({"from": f"{name} › {nm}", "to": sname, "action": "navigate", "probe": "field", "value": st.get("value")})
+                elif name.endswith(" · filled"):
+                    links.append({"from": f"{name} › {nm}", "to": name.split(" › ")[0], "action": "navigate", "probe": "field-back"})
+                else:
+                    links.append({"from": f"{name} › {nm}", "to": "@self", "action": "navigate", "probe": "field"})
+                return node
             if n.get("press"):
                 n_press += 1
                 lab = label_of(n) or n.get("testId") or "control"
@@ -151,9 +179,9 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                         "multiline": h > lh * 1.5, "ellipsis": bool(n.get("ellipsis")), "align": n.get("textAlign")}
             elif n.get("image") and not ch and w * h > 0.2 * W * H:
                 return None        # a big background picture: a crop would copy everything drawn on top of it
-            elif n.get("image") and not ch and _crop_icon(r.get("shot"), n, name):
+            elif n.get("image") and not ch and _crop_icon(shot, n, name):
                 return {"type": "image", "name": n.get("label") or "image", "x": x, "y": y, "w": w, "h": h,
-                        "path": _crop_icon(r.get("shot"), n, name)}
+                        "path": _crop_icon(shot, n, name)}
             elif n.get("image") and not ch:
                 return {"type": "rect", "name": "image" if not n.get("label") else n["label"][:40], "x": x, "y": y, "w": w, "h": h,
                         "fill": "#334155", "radius": n.get("radius") or 0}
@@ -191,7 +219,7 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
         content_bottom = max([n["y"] + n["h"] for n in nodes] + [int(r.get("scrollHeight") or 0)])
         H = max(VH, min(content_bottom + 16, 3 * VH))       # scrolling screens grow to show their content (≤ 3 screens)
         W = int(viewport.get("width") or 390)
-        roots = convert(name, nodes, W, H)
+        roots = convert(name, nodes, W, H, r.get("shot"))
         full = [n for n in nodes if n["w"] >= W - 2 and n["x"] <= 2 and n["h"] >= 0.6 * int(viewport.get("height") or 844)
                 and _hex(n.get("fill")) and len(n["fill"]) == 7]
         bg = (min(full, key=lambda n: n["depth"])["fill"] if full else "#0B0F17")
@@ -209,6 +237,14 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                                  + (f" Redirected from {r['route']}." if r.get("finalUrl") and r["route"] not in r["finalUrl"] else "")
                                  + " Check Platform.OS branches and native chrome (tab bar / stack header) against a phone.",
                         "width": W, "height": H, "fill": bg, "children": roots, "route": r.get("route"), "shot": r.get("shot")})
+    # field states → full screen frames showing the screen after typing (tapping the field there goes back)
+    for sname, snodes, sshot, parent, sh in field_states:
+        W3 = int(viewport.get("width") or 390)
+        H3 = max(int(viewport.get("height") or 844), min(int(sh or 0) or max([n["y"] + n["h"] for n in snodes] + [0]), 3 * int(viewport.get("height") or 844)))
+        pfill = next((x.get("fill") for x in screens if x["name"] == parent), "#0B0F17")
+        screens.append({"name": sname, "source": screens_meta.get(parent, {}).get("file", ""), "confidence": "high",
+                        "notes": f"{parent} after typing into the field (found by the field probe).", "width": W3, "height": H3,
+                        "fill": pfill, "children": convert(sname, snodes, W3, H3, sshot), "route": None, "stateOf": parent})
     # popups → overlay frames (named "… · Modal" so Play opens them as overlays)
     for oname, dnodes, parent in overlays:
         roots0 = [n for n in dnodes if n["parent"] == 0]
@@ -432,13 +468,28 @@ def rescan_screens(app_id: str, names: list, say=print) -> dict:
     e.cmd(doc, "page.select", {"id": pg["id"]})
     tops = {c["name"].split(" · Unreviewed")[0]: c for c in e.tool("get_node", {"document": doc, "id": pg["id"], "depth": 1})["children"]}
     remap, out = {}, []
+    # filled-field state frames go in a column to the right of everything else (never on top of other frames)
+    right = max([float(c.get("x", 0)) + float(c.get("width", 0)) for c in tops.values()] + [0]) + 160
+    state_y = {}
+    for k, c in tops.items():                            # drop old state frames of the screens being rescanned
+        if " › " in k and k.endswith(" · filled") and k.split(" › ")[0] in want:
+            e.cmd(doc, "edit.delete", {"ids": [c["id"]]})
     for item in sp["screens"]:
         nm = item["name"]
-        if nm not in want:
+        is_state = item.get("stateOf") in want
+        if nm not in want and not is_state:
             continue                                     # popups found on these screens are skipped here
-        item["source"] = by[nm].get("source") or item.get("source")
-        old = tops.get(nm)
-        x, y = (old.get("x", 0), old.get("y", 0)) if old else (0, 0)
+        if is_state:
+            par = tops.get(item["stateOf"]) or {}
+            x = right + 0
+            y = state_y.get(item["stateOf"], float(par.get("y", 0)))
+            state_y[item["stateOf"]] = y + float(item.get("height") or 900) + 80
+            old = None
+            right_used = True
+        else:
+            item["source"] = by[nm].get("source") or item.get("source")
+            old = tops.get(nm)
+            x, y = (old.get("x", 0), old.get("y", 0)) if old else (0, 0)
         if old:
             e.cmd(doc, "edit.delete", {"ids": [old["id"]]})
         stats = {"nodes": 0, "errors": [], "instances": 0}
@@ -446,7 +497,10 @@ def rescan_screens(app_id: str, names: list, say=print) -> dict:
         if old:
             remap[int(old["id"])] = int(fid)
         out.append({"screen": nm, "frame": fid, "nodes": stats["nodes"], "errors": stats["errors"][:3]})
-        full["screens"] = [item if s["name"] == nm else s for s in full["screens"]]
+        if is_state:
+            full["screens"] = [x2 for x2 in full["screens"] if x2["name"] != nm] + [item]
+        else:
+            full["screens"] = [item if s["name"] == nm else s for s in full["screens"]]
     tops2 = {c["name"].split(" · Unreviewed")[0]: int(c["id"]) for c in e.tool("get_node", {"document": doc, "id": pg["id"], "depth": 1})["children"]}
     # own links
     nl = 0
