@@ -40,7 +40,7 @@ SNAPSHOTS_DIR = BACKUP_ROOT / "snapshots"
 SNAPSHOT_INDEX = BACKUP_ROOT / "index.json"
 APK_VAULT_ROOT = GDRIVE_MOUNT / "apk-releases"
 
-MANIFEST_PATH = Path("/opt/figcraft-mcp/apps_manifest.json")
+MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
 OUTPUT_DIR = Path("/root/output")
 FIGCRAFT_PUB_DIR = OUTPUT_DIR / "figcraft"
 SVCMON_DATA_DIR = Path("/root/service-monitor/data")

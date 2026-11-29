@@ -11,3 +11,6 @@ __pycache__/
 # wireframe documents hold real app/customer data
 *.figcraft
 .ai-keys.json
+
+# dev environment local config
+apps_manifest.dev.json

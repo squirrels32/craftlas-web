@@ -22,7 +22,7 @@ import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 
-MANIFEST_PATH = Path("/opt/figcraft-mcp/apps_manifest.json")
+MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
 PUBLIC_DIR = Path("/root/output/figcraft")
 
 _proto_png_cache: OrderedDict[tuple[int, int, str], bytes] = OrderedDict()

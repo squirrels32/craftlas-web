@@ -3,7 +3,7 @@ a systemd unit name and a blank wireframe. It does not scan the code (that is th
 import json, os, re, socket, time, zipfile, io
 from pathlib import Path
 
-MANIFEST_PATH = Path("/opt/figcraft-mcp/apps_manifest.json")
+MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
 PUBLIC_DIR = Path("/root/output/figcraft")
 BACKUP_DIR = Path("/root/output/figcraft/backups")
 ALLOWED_ROOTS = ("/root/", "/home/")

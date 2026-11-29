@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MANIFEST_PATH = Path("/opt/figcraft-mcp/apps_manifest.json")
+MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
 RUNTIME_PY_PATH = Path("/opt/figcraft-mcp/app_wireframe_runtime.py")
 TV_BUILDERS_PY_PATH = Path("/opt/figcraft-mcp/tv_wireframe_builders.py")
 OUTPUT_DIR = Path("/root/output")

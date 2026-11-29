@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-MANIFEST_PATH = Path("/opt/figcraft-mcp/apps_manifest.json")
+MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
 SVCMON_ENV_PATH = Path("/root/service-monitor/.env")
 FIGCRAFT_CLI = "/usr/local/bin/figcraft-cli"
 PUBLIC_DIR = Path("/root/output/figcraft").resolve()
