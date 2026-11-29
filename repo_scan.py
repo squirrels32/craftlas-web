@@ -163,10 +163,48 @@ class Engine:
         return self.tool("run_command", {"document": doc, "command": command, "params": params or {}})
 
 
+
+def resolve_doc(port: int, wireframe: str = "", eng=None) -> int:
+    """The document holding the app's wireframe in the engine on `port`: the engine's own documentId (per-app engines),
+    else the open document whose path/name matches `wireframe`, else open the file. Works for shared engines too."""
+    eng = eng or Engine(port)
+    try:
+        h = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10))
+        if h.get("documentId"):
+            return int(h["documentId"])
+    except Exception:
+        pass
+    want = Path(wireframe).name if wireframe else ""
+    names = {Path(want).stem} if want else set()
+    try:                                               # the app's documentName from the settings, matched by folder
+        import host_config as _hc
+        for a in (_hc._M.get("apps") or {}).values():
+            if wireframe and a.get("directory") and str(Path(wireframe).resolve()).startswith(str(Path(a["directory"]).resolve()) + "/"):
+                names.add(str(a.get("documentName") or ""))
+    except Exception:
+        pass
+    try:
+        for d in eng.tool("run_command", {"command": "doc.list", "params": {}}) or []:
+            if want and (Path(str(d.get("path") or "")).name == want or str(d.get("name") or "") in names):
+                return int(d["id"])
+    except Exception:
+        pass
+    if wireframe and Path(wireframe).is_file():
+        r = eng.tool("open_file", {"path": wireframe})
+        did = r.get("document", r.get("id")) if isinstance(r, dict) else None
+        if isinstance(did, dict):
+            did = did.get("id")
+        if did:
+            return int(did)
+        for d in eng.tool("run_command", {"command": "doc.list", "params": {}}) or []:
+            if Path(str(d.get("path") or "")).name == want:
+                return int(d["id"])
+    raise RuntimeError(f"The wireframe {want or '(unknown)'} is not open in the engine on port {port}.")
+
+
 def apply_draft(port: int, doc_hint: int, wireframe: str, draft: dict) -> dict:
     eng = Engine(port)
-    health = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10))
-    doc = int(health.get("documentId") or doc_hint)
+    doc = resolve_doc(port, wireframe, eng)
     # remove the previous scan's pages, keep everything else
     for p in eng.cmd(doc, "page.list") or []:
         if str(p.get("name", "")).startswith("Scan"):
@@ -538,7 +576,7 @@ def apply_spec(port: int, wireframe: str, spec: dict, uses: dict, progress=None,
     """Draw a wireframe spec into the app's document: 'Scan · Screens' and 'Scan · Components' pages (replaced each run)."""
     say = progress or (lambda *_: None)
     eng = Engine(port)
-    doc = int(json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10)).get("documentId"))
+    doc = resolve_doc(port, wireframe, eng)
     names = [n + page_suffix for n in SCAN_PAGES]          # e.g. "Scan · Screens · Samsung Galaxy S25"
     for p in eng.cmd(doc, "page.list") or []:
         if str(p.get("name", "")) in names:                 # replace only this device's pages

@@ -400,7 +400,8 @@ def devices_get(app_id: str) -> dict:
     try:
         port = int(cfg.get("mcpPort") or 0)
         eng = Engine(port)
-        doc = int(json.load(__import__("urllib.request").request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5)).get("documentId"))
+        from repo_scan import resolve_doc
+        doc = resolve_doc(port, str(folder / "wireframes" / f"{cfg.get('slug') or app_id}-complete-wireframe.figcraft"), eng)
         pages = {p["name"]: int(p["id"]) for p in eng.cmd(doc, "page.list")}
     except Exception:
         pass

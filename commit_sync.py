@@ -28,8 +28,10 @@ def _clean(name: str) -> str:
 def _engine(cfg):
     from repo_scan import Engine
     port = int(cfg.get("mcpPort") or 0)
-    doc = int(json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10)).get("documentId"))
-    return Engine(port), doc
+    from repo_scan import resolve_doc
+    eng = Engine(port)
+    wf = Path(cfg.get("directory") or ".") / "wireframes" / f"{cfg.get('slug') or cfg.get('id')}-complete-wireframe.figcraft"
+    return eng, resolve_doc(port, str(wf), eng)
 
 
 def _live_screens(cfg) -> dict:

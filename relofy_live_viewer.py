@@ -111,7 +111,20 @@ def mcp_json(name: str, arguments: dict | None = None):
 
 
 def find_target_doc_id() -> int | None:
-    docs = mcp_json("run_command", {"command": "doc.list", "params": {}})
+    """The proxy app's document in the shared engine; reopens its .figcraft if the engine restarted without it."""
+    want = str(_PCFG.get("documentName") or DOC_TARGET_SUBSTR)
+    docs = mcp_json("run_command", {"command": "doc.list", "params": {}}) or []
+    for d in docs:
+        if d.get("name", "") == want or (want == DOC_TARGET_SUBSTR and DOC_TARGET_SUBSTR in d.get("name", "")):
+            return d["id"]
+    if PROJECT_FIGCRAFT.is_file():
+        try:
+            mcp_json("open_file", {"path": str(PROJECT_FIGCRAFT)})
+            for d in mcp_json("run_command", {"command": "doc.list", "params": {}}) or []:
+                if d.get("name", "") == want:
+                    return d["id"]
+        except Exception:
+            pass
     for d in docs:
         if DOC_TARGET_SUBSTR in d.get("name", ""):
             return d["id"]
