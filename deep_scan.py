@@ -58,7 +58,28 @@ def _route_url(route: str, params: dict) -> str | None:
 
 
 def _hex(c):
-    return c if isinstance(c, str) and re.match(r"^#[0-9A-F]{6}$", c) else None
+    """#RRGGBB or #RRGGBBAA (translucent colours keep their alpha)."""
+    return c if isinstance(c, str) and re.match(r"^#[0-9A-F]{6}([0-9A-F]{2})?$", c) else None
+
+
+def _crop_icon(shot, n, screen_name):
+    """Cut an icon out of the screen's full-page screenshot at its bounds; returns the PNG path or None."""
+    try:
+        from PIL import Image
+        if not shot or not os.path.isfile(shot):
+            return None
+        out_dir = os.path.join(os.path.dirname(shot), "icons")
+        os.makedirs(out_dir, exist_ok=True)
+        safe = re.sub(r"[^\w.-]+", "_", screen_name)
+        path = os.path.join(out_dir, f"{safe}_{n['id']}.png")
+        with Image.open(shot) as im:
+            box = (max(0, n["x"]), max(0, n["y"]), min(im.width, n["x"] + n["w"]), min(im.height, n["y"] + n["h"]))
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                return None
+            im.crop(box).save(path)
+        return path
+    except Exception:
+        return None
 
 
 def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
@@ -93,6 +114,14 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
             x, y, w, h = n["x"] - px, n["y"] - py, n["w"], n["h"]
             if n["y"] > H or n["x"] > W:
                 return None
+            if n.get("icon") and not n.get("press"):
+                # real icons are small and on screen; a huge or off-screen vector is a decoration (a crop would be wrong)
+                if n["w"] > 96 or n["h"] > 96 or n["x"] < 0 or n["y"] < 0 or n["x"] + n["w"] > W:
+                    return None
+                img = _crop_icon(r.get("shot"), n, name)
+                if img:
+                    return {"type": "image", "name": n.get("label") or "icon", "x": x, "y": y, "w": w, "h": h, "path": img}
+                return None
             ch = [c for c in (conv(k, n["x"], n["y"], depth + 1) for k in kids.get(n["id"], [])) if c]
             txt = re.sub(r"[-]", "", n.get("text") or "").strip()
             if n.get("press"):
@@ -116,8 +145,15 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                               "probe": tap.get("result") or ("href" if href else "none"), "path": tap.get("path")})
                 node = {"type": "frame", "name": f"{name} › {nm}", "x": x, "y": y, "w": w, "h": h}
             elif txt and not ch and not n.get("fill") and not n.get("stroke"):
+                lh = float(n.get("lineHeight") or (n.get("fontSize") or 14) * 1.25)
                 return {"type": "text", "name": txt[:40], "x": x, "y": y, "w": w, "h": h, "text": txt,
-                        "fontSize": n.get("fontSize") or 14, "bold": bool(n.get("bold")), "color": _hex(n.get("color")) or "#E5E7EB"}
+                        "fontSize": n.get("fontSize") or 14, "bold": bool(n.get("bold")), "color": _hex(n.get("color")) or "#E5E7EB",
+                        "multiline": h > lh * 1.5, "ellipsis": bool(n.get("ellipsis")), "align": n.get("textAlign")}
+            elif n.get("image") and not ch and w * h > 0.2 * W * H:
+                return None        # a big background picture: a crop would copy everything drawn on top of it
+            elif n.get("image") and not ch and _crop_icon(r.get("shot"), n, name):
+                return {"type": "image", "name": n.get("label") or "image", "x": x, "y": y, "w": w, "h": h,
+                        "path": _crop_icon(r.get("shot"), n, name)}
             elif n.get("image") and not ch:
                 return {"type": "rect", "name": "image" if not n.get("label") else n["label"][:40], "x": x, "y": y, "w": w, "h": h,
                         "fill": "#334155", "radius": n.get("radius") or 0}
@@ -127,11 +163,18 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                 node["fill"] = n["fill"]
             if _hex(n.get("stroke")):
                 node["stroke"] = n["stroke"]
+                if n.get("strokeSides"):
+                    node["strokeSides"] = n["strokeSides"]
             if n.get("radius"):
                 node["radius"] = n["radius"]
-            if txt and n.get("press") or (txt and (n.get("fill") or n.get("stroke"))):
-                ch.insert(0, {"type": "text", "name": txt[:40], "x": 0, "y": 0, "w": w, "h": h, "text": txt,
-                              "fontSize": n.get("fontSize") or 14, "bold": bool(n.get("bold")), "color": _hex(n.get("color")) or "#E5E7EB"})
+            if txt:
+                fs_ = n.get("fontSize") or 14
+                lh_ = float(n.get("lineHeight") or fs_ * 1.25)
+                pad_x = 12 if n.get("tag") in ("input", "textarea") else 0      # inputs: text sits inside the padding
+                ch.insert(0, {"type": "text", "name": txt[:40], "x": pad_x, "y": max(0, (h - lh_) / 2) if (h < lh_ * 1.5 or pad_x) else 0,
+                              "w": max(1, w - 2 * pad_x), "h": h, "text": txt, "fontSize": fs_, "bold": bool(n.get("bold")),
+                              "color": _hex(n.get("color")) or "#E5E7EB", "multiline": h > lh_ * 1.5 and not pad_x,
+                              "ellipsis": bool(n.get("ellipsis")), "align": n.get("textAlign")})
             if ch:
                 node["children"] = ch
             return node
@@ -147,8 +190,19 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
         H = max(int(viewport.get("height") or 844), min(int(r.get("scrollHeight") or 0), 2 * int(viewport.get("height") or 844)))
         W = int(viewport.get("width") or 390)
         roots = convert(name, nodes, W, H)
-        bg = next((n.get("fill") for n in nodes if n["w"] >= W - 2 and n["h"] >= 300 and _hex(n.get("fill"))), "#0B0F17")
-        screens.append({"name": name, "source": meta.get("file", ""), "confidence": "high",
+        full = [n for n in nodes if n["w"] >= W - 2 and n["x"] <= 2 and n["h"] >= 0.6 * int(viewport.get("height") or 844)
+                and _hex(n.get("fill")) and len(n["fill"]) == 7]
+        bg = (min(full, key=lambda n: n["depth"])["fill"] if full else "#0B0F17")
+        # Confidence: high = rendered its own route with real content; medium = redirected elsewhere
+        # (often a login/guard) or thin; low = almost nothing rendered. Lets the user review the weakest first.
+        from urllib.parse import urlparse
+        fin_path = urlparse(r.get("finalUrl") or "").path.rstrip("/") or "/"
+        want_path = urlparse(r.get("route") or "").path.rstrip("/") or "/"
+        redirected = bool(r.get("finalUrl") and r.get("route") and fin_path != want_path)
+        n_nodes = len(nodes)
+        conf = "low" if n_nodes < 8 or not roots else ("medium" if redirected or n_nodes < 25 else "high")
+        screens.append({"name": name, "source": meta.get("file", ""), "confidence": conf,
+
                         "notes": f"Deep scan of the web render of {r.get('finalUrl') or r.get('url')} at {W}×{viewport.get('height')}."
                                  + (f" Redirected from {r['route']}." if r.get("finalUrl") and r["route"] not in r["finalUrl"] else "")
                                  + " Check Platform.OS branches and native chrome (tab bar / stack header) against a phone.",
@@ -228,7 +282,9 @@ def add_tab_bars(spec: dict, layouts: list, route_to_screen: dict, viewport: dic
         added += 1
     return added
 
-def deep_scan(app_id: str, say=lambda *_: None) -> dict:
+
+def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
+    """resume: None = automatic (continue an unfinished run), True = always resume, False = always start clean."""
     from repo_import import _linked_folder
     from repo_scan import scan_react_native
     cfg, folder = _linked_folder(app_id)
@@ -251,8 +307,18 @@ def deep_scan(app_id: str, say=lambda *_: None) -> dict:
     vp = wp.get("viewport") or {"width": 390, "height": 844}
     job = {"appRoot": str(folder), "baseUrl": url, "query": wp.get("query") or "", "viewport": vp, "routes": routes,
            "dismiss": wp.get("dismiss") or [], "settleMs": wp.get("settleMs") or 1500, "shotsDir": str(shots),
-           "probeTaps": wp.get("probeTaps", True), "maxTaps": wp.get("maxTaps") or 25}
+           "probeTaps": wp.get("probeTaps", True), "maxTaps": wp.get("maxTaps") or 25,
+           "restartEvery": 10 if wp.get("restartEvery") is None else int(wp.get("restartEvery")), "resume": False}
     jp, op = wf / "deep-scan-job.json", wf / "deep-scan-raw.json"
+    # Auto-resume when the last run stopped partway (its raw file is still marked partial).
+    if resume is None:
+        resume = False
+        if op.is_file():
+            try:
+                resume = bool(json.loads(op.read_text("utf-8")).get("partial"))
+            except Exception:
+                resume = False
+    job["resume"] = bool(resume)
     jp.write_text(json.dumps(job, indent=1), "utf-8")
     say("sorting", f"Rendering {len(routes)} screens in a headless browser")
     proc = subprocess.Popen(["node", str(HERE / "deep_scan_web.mjs"), str(jp), str(op)], cwd=str(HERE),
@@ -262,6 +328,8 @@ def deep_scan(app_id: str, say=lambda *_: None) -> dict:
         if line.startswith(("ok ", "fail ")):
             done += 1
             say("sorting", f"Rendered {done} of {len(routes)} screens ({line.split()[1]})")
+        elif line.startswith(("restart ", "resume ")):
+            say("sorting", line.strip())
     rc = proc.wait()
     if not op.is_file():
         raise RuntimeError(f"The headless crawl failed (exit {rc}) before rendering any screen.")

@@ -419,7 +419,7 @@ def toolchain_compat(fields: dict, root: Path | None = None) -> list:
 # Drawn wireframes: a spec ({"screens": [...], "components": [...]}, see wireframes/scan-wireframe.json)
 # describes each screen's real layout as nested frames, rects, ellipses and text. apply_spec draws it.
 # ---------------------------------------------------------------------------------------------------
-_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_HEX = re.compile(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")   # #RRGGBB or #RRGGBBAA
 
 
 def _col(v, default=None):
@@ -524,12 +524,40 @@ def _draw_node(eng, doc, node, parent, stats, mains=None):
         stats["nodes"] -= 1
         stats["asDrawn"] = stats.get("asDrawn", 0) + 1
         mains = None
+    if t == "image":
+        # an icon or picture cut from the screenshot (deep scan); falls back to a plain box if it can't be placed
+        try:
+            eng.cmd(doc, "image.place", {"path": node["path"], "x": x, "y": y, "width": w, "height": h,
+                                         "parent": parent, "name": name})
+            stats["nodes"] += 1
+            stats["images"] = stats.get("images", 0) + 1
+            return
+        except Exception as exc:
+            stats["errors"].append(f"image {name}: {str(exc)[:100]}")
+            t = "rect"
     if t == "text":
         font = float(node.get("fontSize") or 12)
         props = {"fill": _col(node.get("color"), "#F1F5F9"), "fontSize": font}
         if node.get("bold"):
             props["fontWeight"] = 700
-        eng.cmd(doc, "node.create", {"type": "text", "name": name, "text": _fit_text(node.get("text") or name, font, node.get("w")),
+        text = str(node.get("text") or name).replace("\n", " ")[:400]
+        if node.get("ellipsis") and node.get("w"):
+            # the app cuts this text with "…": keep its width and let the engine truncate
+            props.update({"textAutoResize": "truncate", "width": float(node["w"]), "height": float(node.get("h") or font * 1.3)})
+            if node.get("multiline"):
+                props["maxLines"] = max(1, round(float(node.get("h") or 0) / max(1.0, font * 1.3)))
+        elif node.get("multiline") and node.get("w"):
+            # wraps like the app: fixed width, height grows with the lines
+            props.update({"textAutoResize": "height", "width": float(node["w"])})
+        elif node.get("align") in ("center", "right") and node.get("w"):
+            # centred / right-aligned text keeps the app's box so the alignment has room to work
+            props.update({"textAutoResize": "height", "width": float(node["w"])})
+        else:
+            # one line: hug the text (the drawing font can be a little wider than the browser's)
+            props["textAutoResize"] = "widthAndHeight"
+        if node.get("align") in ("center", "right"):
+            props["textAlign"] = node["align"]
+        eng.cmd(doc, "node.create", {"type": "text", "name": name, "text": text,
                                      "x": x, "y": y, "parent": parent, "props": props, "select": False})
         stats["nodes"] += 1
         return
@@ -540,6 +568,10 @@ def _draw_node(eng, doc, node, parent, stats, mains=None):
         props["fill"] = "none"
     if _col(node.get("stroke")):
         props["stroke"] = node["stroke"]; props["strokeWeight"] = 1
+        sides = node.get("strokeSides")
+        if isinstance(sides, list) and len(sides) == 4:
+            for nm_, v in zip(("strokeTopWeight", "strokeRightWeight", "strokeBottomWeight", "strokeLeftWeight"), sides):
+                props[nm_] = float(v)
     if node.get("radius"):
         props["cornerRadius"] = float(node["radius"])
     if t == "frame":
