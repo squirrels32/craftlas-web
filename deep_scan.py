@@ -272,7 +272,7 @@ def add_tab_bars(spec: dict, layouts: list, route_to_screen: dict, viewport: dic
             items.append({"type": "frame", "name": nm, "x": round(i * bw), "y": 0, "w": round(bw), "h": 64, "children": [
                 {"type": "ellipse", "name": "icon", "x": round(bw / 2 - 11), "y": 10, "w": 22, "h": 22, "fill": lay["active"] if on else lay["inactive"]},
                 {"type": "text", "name": tb["title"], "x": 4, "y": 38, "w": round(bw - 8), "h": 16, "text": tb["title"], "fontSize": 11,
-                 "bold": on, "color": lay["active"] if on else lay["inactive"]}]})
+                 "bold": on, "color": lay["active"] if on else lay["inactive"], "align": "center"}]})
             dest = route_to_screen.get(tb["route"])
             if dest and not on:
                 spec["links"].append({"from": nm, "to": dest, "action": "navigate", "probe": "tab-layout"})
