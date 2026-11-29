@@ -120,7 +120,33 @@ function extract(arg) {
 }
 
 process.on('unhandledRejection', (e) => { console.log('warn ' + (e && e.message || e)); });
-const vp = job.viewport || { width: 390, height: 844 };
+// Phone-frame mode (job.frame = {width, height, growTo}): the app renders itself inside a phone preview (its real mobile
+// header, tab bar and system buttons). The phone screen is found by its size, grown to fit the content, and is the root.
+const FRAME = job.frame && job.frame.width ? job.frame : null;
+const vp = FRAME ? { width: FRAME.width + 240, height: Math.round(FRAME.height * (FRAME.growTo || 3)) + 240 } : (job.viewport || { width: 390, height: 844 });
+const outVp = FRAME ? { width: FRAME.width, height: FRAME.height } : vp;
+async function prepPhone() {
+  if (!FRAME) return null;
+  const res = await page.evaluate((f) => {
+    const all = Array.from(document.querySelectorAll('div'));
+    const scr = all.find((e) => { const q = e.getBoundingClientRect(); return Math.abs(q.width - f.width) < 2 && Math.abs(q.height - f.height) < 2; });
+    if (!scr) return null;
+    scr.setAttribute('data-fc-screen', '1');
+    let need = 0;
+    scr.querySelectorAll('*').forEach((el) => { const cs = getComputedStyle(el);
+      if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 20) need = Math.max(need, el.scrollHeight - el.clientHeight); });
+    need = Math.min(need, f.height * ((f.growTo || 3) - 1));
+    if (need > 20) {
+      const grow = (el) => { const h = el.getBoundingClientRect().height; el.style.height = (h + need) + 'px'; el.style.maxHeight = 'none'; };
+      let a = scr; for (let i = 0; i < 2 && a; i++) { grow(a); a = a.parentElement; }     // screen + bezel
+    }
+    const q = scr.getBoundingClientRect();
+    return { left: q.left + window.scrollX, top: q.top + window.scrollY, width: q.width, height: q.height, grown: need };
+  }, FRAME).catch(() => null);
+  if (res && res.grown > 20) await page.waitForTimeout(job.settleMs || 1500);
+  if (res) { const q = await page.locator('[data-fc-screen="1"]').first().boundingBox().catch(() => null); if (q) { res.left = q.x; res.top = q.y; res.height = q.height; } }
+  return res;
+}
 // Restart the browser every N screens so memory can't build up over a long scan (job.restartEvery, 0 = never).
 const restartEvery = Number.isFinite(job.restartEvery) ? job.restartEvery : 10;
 let browser = null;
@@ -142,7 +168,7 @@ if (job.resume && fs.existsSync(outPath)) {
   try {
     const prev = JSON.parse(fs.readFileSync(outPath, 'utf8'));
     const same = prev.baseUrl === job.baseUrl && (prev.query || '') === (job.query || '') &&
-      JSON.stringify(prev.viewport || {}) === JSON.stringify(vp);
+      JSON.stringify(prev.viewport || {}) === JSON.stringify(outVp);
     if (!same) {
       console.log('resume skipped: the earlier run used a different address or screen size');
     } else {
@@ -173,7 +199,9 @@ for (const r of job.routes) {
     // Full-height capture: screens that scroll inside an inner scroll area are grown to their content height (≤ 3
     // screens) so everything below the fold renders (lazy lists included), then read and screenshotted in one go.
     let grown = false;
-    if (job.fullHeight !== false) {
+    const phone = await prepPhone();
+    if (FRAME && !phone) throw new Error('phone screen not found (check webPreview.frame size)');
+    if (!FRAME && job.fullHeight !== false) {
       const need = await page.evaluate(() => {
         let extra = 0;
         document.querySelectorAll('*').forEach((el) => {
@@ -189,7 +217,11 @@ for (const r of job.routes) {
         grown = true;
       }
     }
-    const data = await page.evaluate(extract, job.maxNodes || 1400);
+    const data = await page.evaluate(extract, phone ? { max: job.maxNodes || 1400, root: '[data-fc-screen="1"]' } : (job.maxNodes || 1400));
+    if (phone) {                                    // positions relative to the phone screen
+      for (const nd of data.nodes) { nd.x = Math.round(nd.x - phone.left); nd.y = Math.round(nd.y - phone.top); }
+      data.scrollHeight = Math.round(phone.height);
+    }
     // Tap probe: tap each hotspot on a fresh copy of the page and record where it goes (exact navigation targets).
     if (job.probeTaps) {
       const presses = data.nodes.filter((n) => n.press).slice(0, job.maxTaps || 25);
@@ -203,7 +235,8 @@ for (const r of job.routes) {
             if (await loc.isVisible().catch(() => false)) await loc.click({ timeout: 2000 }).catch(() => {});
           }
           // ids are stable only if the page renders the same way; re-run extract to re-tag, then tap by id
-          await page.evaluate(extract, job.maxNodes || 900);
+          const ph2 = await prepPhone();
+          await page.evaluate(extract, ph2 ? { max: job.maxNodes || 1400, root: '[data-fc-screen="1"]' } : (job.maxNodes || 1400));
           const el = page.locator(`[data-fcds="${n.id}"]`).first();
           if (!(await el.isVisible().catch(() => false))) { n.tap = { result: 'not-found' }; continue; }
           const before = page.url();
@@ -226,19 +259,59 @@ for (const r of job.routes) {
     let shot = null;
     if (job.shotsDir) {
       shot = path.join(job.shotsDir, (r.name || 'route').replace(/[^\w.-]+/g, '_') + '.png');
-      await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
+      if (FRAME) { await prepPhone(); await page.locator('[data-fc-screen="1"]').first().screenshot({ path: shot }).catch(() => { shot = null; }); }
+      else await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
     }
     if (grown) { await page.setViewportSize(vp).catch(() => {}); }
-    if (false) {
+    // Native chrome pass: some apps draw their bottom tab bar only in a mobile/preview mode. Open the route in that
+    // mode (setting webPreview.chromeQuery), find the tab bar (elements with role="tab"), and capture it exactly:
+    // an image of the bar plus each tab's box/label/selected state for hotspots.
+    let chrome = null;
+    if (job.chromeQuery && r.tabChrome) {
+      try {
+        const cu = job.baseUrl.replace(/\/$/, '') + (r.route || '/') + (r.route.includes('?') ? '&' : '?') + job.chromeQuery;
+        await page.setViewportSize({ width: Math.max(vp.width, 480), height: Math.max(vp.height, 1000) });
+        await page.goto(cu, { waitUntil: 'networkidle', timeout: 60000 }).catch(() => {});
+        await page.waitForTimeout(job.settleMs || 1500);
+        for (const d of (job.dismiss || [])) {
+          const loc = page.locator(`[aria-label="${d}"]`).or(page.getByText(d, { exact: true })).first();
+          if (await loc.isVisible().catch(() => false)) { await loc.click({ timeout: 3000 }).catch(() => {}); await page.waitForTimeout(500); }
+        }
+        const info = await page.evaluate(() => {
+          const tabs = Array.from(document.querySelectorAll('[role="tab"]')).filter((t) => t.getBoundingClientRect().width > 0);
+          if (tabs.length < 2) return null;
+          // the bar = closest common ancestor of the tabs, widened to the full-width shell that holds it
+          let bar = tabs[0].parentElement;
+          while (bar && !tabs.every((t) => bar.contains(t))) bar = bar.parentElement;
+          if (!bar) return null;
+          const tw = bar.getBoundingClientRect().width;
+          while (bar.parentElement && Math.abs(bar.parentElement.getBoundingClientRect().width - tw) < 2 &&
+                 bar.parentElement.getBoundingClientRect().height < 140) bar = bar.parentElement;
+          const br = bar.getBoundingClientRect();
+          bar.setAttribute('data-fc-tabbar', '1');
+          const lowest = Math.max(...tabs.map((t) => t.getBoundingClientRect().bottom));
+          return { w: br.width, h: br.height, top: br.top, atBottom: lowest > window.innerHeight * 0.5,
+                   tabs: tabs.map((t) => { const q = t.getBoundingClientRect();
+                     return { x: q.left - br.left, y: q.top - br.top, w: q.width, h: q.height,
+                              label: t.getAttribute('aria-label') || t.textContent.trim(),
+                              selected: t.getAttribute('aria-selected') === 'true' }; }) };
+        });
+        if (info && info.atBottom && job.shotsDir) {
+          const img = path.join(job.shotsDir, 'chrome_' + (r.name || 'route').replace(/[^\w.-]+/g, '_') + '.png');
+          await page.locator('[data-fc-tabbar="1"]').first().screenshot({ path: img }).catch(() => {});
+          if (fs.existsSync(img)) chrome = { ...info, img };
+        }
+      } catch (e) { console.log('warn chrome ' + (e && e.message || e)); }
+      await page.setViewportSize(vp).catch(() => {});
     }
-    results.push({ ...r, url, finalUrl: data.url, title: data.title, scrollHeight: data.scrollHeight, nodes: data.nodes, shot, ms: Date.now() - t0 });
-    fs.writeFileSync(outPath, JSON.stringify({ viewport: vp, baseUrl: job.baseUrl, query: job.query || '', routes: results, partial: true }));   // saved after every screen
+    results.push({ ...r, url, finalUrl: data.url, title: data.title, scrollHeight: data.scrollHeight, nodes: data.nodes, shot, chrome, ms: Date.now() - t0 });
+    fs.writeFileSync(outPath, JSON.stringify({ viewport: outVp, baseUrl: job.baseUrl, query: job.query || '', routes: results, partial: true }));   // saved after every screen
     console.log(`ok ${r.route} ${data.nodes.length} nodes ${Date.now() - t0}ms`);
   } catch (e) {
     results.push({ ...r, url, error: String(e && e.message || e) });
     console.log(`fail ${r.route} ${e}`);
   }
 }
-fs.writeFileSync(outPath, JSON.stringify({ viewport: vp, baseUrl: job.baseUrl, query: job.query || '', routes: results }, null, 0));
+fs.writeFileSync(outPath, JSON.stringify({ viewport: outVp, baseUrl: job.baseUrl, query: job.query || '', routes: results }, null, 0));
 await closeWithTimeout(browser);
 process.exit(0);

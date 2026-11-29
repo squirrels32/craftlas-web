@@ -258,13 +258,32 @@ def tab_layouts(folder: Path) -> list:
     return out
 
 
-def add_tab_bars(spec: dict, layouts: list, route_to_screen: dict, viewport: dict) -> int:
+def add_tab_bars(spec: dict, layouts: list, route_to_screen: dict, viewport: dict, chrome_by_route: dict | None = None) -> int:
     added = 0
     W, VH = int(viewport.get("width") or 390), int(viewport.get("height") or 844)
+    chrome_by_route = chrome_by_route or {}
     for sc in spec["screens"]:
         r = sc.get("route")
         lay = next((L for L in layouts if any(tb["route"] == r for tb in L["tabs"])), None)
         if not lay:
+            continue
+        ch = chrome_by_route.get(r)
+        if ch and ch.get("img") and ch.get("tabs"):
+            # the app's own tab bar, captured in its mobile mode: exact icons/labels, plus a hotspot per tab
+            k = W / max(1.0, float(ch["w"])); bh = round(ch["h"] * k); y = min(int(sc["height"]), VH) - bh
+            title_to_route = {tb["title"].lower(): tb["route"] for tb in lay["tabs"]}
+            spots = []
+            for t in ch["tabs"]:
+                nm = f"{sc['name']} › Tab bar · {t['label']}"
+                spots.append({"type": "frame", "name": nm, "x": round(t["x"] * k), "y": round(t["y"] * k), "w": round(t["w"] * k), "h": round(t["h"] * k)})
+                dest = route_to_screen.get(title_to_route.get(str(t["label"]).lower(), ""))
+                is_here = title_to_route.get(str(t["label"]).lower()) == r or t.get("selected")
+                if dest and not is_here:
+                    spec["links"].append({"from": nm, "to": dest, "action": "navigate", "probe": "tab-bar"})
+            sc["children"].append({"type": "frame", "name": "Tab bar (captured from the app's mobile mode)", "x": 0, "y": y, "w": W, "h": bh,
+                                   "children": [{"type": "image", "name": "tab bar", "x": 0, "y": 0, "w": W, "h": bh, "path": ch["img"]}] + spots})
+            sc["notes"] = sc.get("notes", "") + " Bottom tab bar captured from the app's mobile mode."
+            added += 1
             continue
         n = len(lay["tabs"]); bw = W / n; y = min(int(sc["height"]), VH) - 64
         items = []
@@ -295,13 +314,18 @@ def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
     say("reading", "Finding every route in the code")
     draft = scan_react_native(str(folder))
     params = wp.get("routeParams") or {}
+    try:
+        tab_routes = tab_layouts(folder)
+    except Exception:
+        tab_routes = []
     routes, meta = [], {}
     for s in draft["screens"]:
         route = re.sub(r"/\([^)]+\)", "", s.get("route") or "") or "/"     # (group) folders are not part of the URL
         u = _route_url(route, params) if route else None
         if not u or "[" in u or any(x["route"] == u for x in routes):
             continue
-        routes.append({"name": s["name"], "route": u, "file": s.get("file")})
+        routes.append({"name": s["name"], "route": u, "file": s.get("file"),
+                       "tabChrome": any(tb["route"] == u for L in tab_routes for tb in L["tabs"])})
         meta[s["name"]] = {**s, "route": u}
     wf = folder / "wireframes"
     shots = wf / "deep-scan-shots"
@@ -310,6 +334,8 @@ def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
     job = {"appRoot": str(folder), "baseUrl": url, "query": wp.get("query") or "", "viewport": vp, "routes": routes,
            "dismiss": wp.get("dismiss") or [], "settleMs": wp.get("settleMs") or 1500, "shotsDir": str(shots),
            "probeTaps": wp.get("probeTaps", True), "maxTaps": wp.get("maxTaps") or 25,
+           "chromeQuery": "" if wp.get("frame") else (wp.get("chromeQuery") or ""),
+           "frame": wp.get("frame") or None,
            "restartEvery": 10 if wp.get("restartEvery") is None else int(wp.get("restartEvery")), "resume": False}
     jp, op = wf / "deep-scan-job.json", wf / "deep-scan-raw.json"
     # Auto-resume when the last run stopped partway (its raw file is still marked partial).
@@ -336,9 +362,13 @@ def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
     if not op.is_file():
         raise RuntimeError(f"The headless crawl failed (exit {rc}) before rendering any screen.")
     crawl = json.loads(op.read_text("utf-8"))
+    vp = crawl.get("viewport") or vp                 # phone-frame mode reports the phone screen size
     spec = build_spec(crawl, meta, vp)
     try:
-        nb = add_tab_bars(spec, tab_layouts(folder), {m["route"]: n for n, m in meta.items()}, vp)
+        if wp.get("frame"):
+            raise RuntimeError("not needed: the app drew its own tab bar in phone mode")
+        nb = add_tab_bars(spec, tab_layouts(folder), {m["route"]: n for n, m in meta.items()}, vp,
+                          {x.get("route"): x.get("chrome") for x in crawl.get("routes") or [] if x.get("chrome")})
         say("sorting", f"Added the native bottom tab bar to {nb} screens")
     except Exception as exc:
         say("sorting", f"Tab bars skipped: {exc}")
