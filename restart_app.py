@@ -268,7 +268,7 @@ def _inspect_android_apk_info(app_cfg: dict, extra: dict, dl_https_base: str) ->
         "apkMtime": apk_mtime,
         "apkDownloadUrl": dl_url,
         "apkRebuildRequired": rebuild_req,
-        "apkRebuildReason": f"Android source ({newest_src}) changed since last APK build" if rebuild_req else None,
+        "apkRebuildReason": f"App source ({newest_src}) changed since last APK build" if rebuild_req else None,
     }
 
 
@@ -406,6 +406,7 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
     target = (target or "both").lower().strip()
     restarted: list[str] = []
     warnings: list[str] = []
+    self_restart_unit: str | None = None
 
     mcp_port = int(cfg["mcpPort"])
     http_port = int(cfg["httpPort"])
@@ -426,11 +427,17 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
             except Exception:
                 pass
 
-            subprocess.run(["/usr/bin/systemctl", "restart", cfg["systemdUnit"]], check=True, timeout=18.0)
-            h = _wait_mcp_health(mcp_port, timeout_sec=10.0)
-            restarted.append(cfg["systemdUnit"])
+            # A studio asked to restart its own unit cannot run `systemctl restart` inline: systemd
+            # SIGTERMs the whole cgroup (including that child systemctl) and the request dies mid-flight.
+            # Defer it to a transient timer outside the cgroup, after the reply has been sent.
+            if _get_systemd_unit_info(cfg["systemdUnit"]).get("pid") == os.getpid():
+                self_restart_unit = cfg["systemdUnit"]
+            else:
+                subprocess.run(["/usr/bin/systemctl", "restart", cfg["systemdUnit"]], check=True, timeout=18.0)
+                h = _wait_mcp_health(mcp_port, timeout_sec=10.0)
+                restarted.append(cfg["systemdUnit"])
 
-            if prior_vp and prior_vp.get("width") and prior_vp.get("height"):
+            if not self_restart_unit and prior_vp and prior_vp.get("width") and prior_vp.get("height"):
                 try:
                     vp_body = json.dumps({
                         "appId": app_id,
@@ -493,6 +500,15 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
                 if info.get("online") or target == "service":
                     subprocess.run(["/usr/bin/systemctl", "restart", unit], check=True, timeout=16.0)
                     restarted.append(unit)
+
+    if self_restart_unit:
+        subprocess.run(
+            ["/usr/bin/systemd-run", "--collect", "--quiet", "--on-active=1",
+             "/usr/bin/systemctl", "restart", self_restart_unit],
+            check=True,
+            timeout=8.0,
+        )
+        restarted.append(f"{self_restart_unit} (scheduled)")
 
     updated = get_all_restart_statuses().get("apps", {}).get(app_id)
     return {

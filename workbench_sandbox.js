@@ -489,6 +489,8 @@
         var m = S.sandboxes[cid].map || {};
         Object.keys(m).forEach(function (k) { ids[String(m[k])] = 1; });
       });
+      // pages mode: on a workbench page every layer on it is a Workbench layer
+      if (window.__fcWbOnPage) (function walkPg(ns) { (ns || []).forEach(function (x) { if (x && x.id) { ids[String(x.id)] = 1; n++; walkPg(x.children); } }); })(tree);
     } catch (_) { }
     var prev = window.__fcWbCopyIds || {};
     var changed = Object.keys(ids).length !== Object.keys(prev).length || Object.keys(ids).some(function (k) { return !prev[k]; });
@@ -657,6 +659,7 @@
     var ids = window.__fcWbCopyIds || {};
     var iso = (typeof isolatedRootNode !== 'undefined' && isolatedRootNode) ? Number(isolatedRootNode.id) : 0;
     var sel = (typeof currentSelectedNode !== 'undefined' && currentSelectedNode) ? Number(currentSelectedNode.id) : 0;
+    if (window.__fcWbOnPage) return { copyId: 'page', map: {} };      // pages mode: a workbench page is the Workbench
     if (!iso || !ids[String(iso)]) return null;
     return sandboxContaining(iso) || { copyId: 0, map: {} };
   }
@@ -726,7 +729,7 @@
     function active() { return Boolean(window.__fcWbActive); }
     function typing(e) { var t = e.target; return Boolean(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)); }
     function selNode() { var n = (typeof currentSelectedNode !== 'undefined') ? currentSelectedNode : null; return (n && Number(n.id) !== Number(S.sectionId)) ? n : null; }
-    function secBounds() { var n = (typeof isolatedRootNode !== 'undefined') ? isolatedRootNode : null; return (n && S.sectionId && Number(n.id) === Number(S.sectionId)) ? n.absoluteBounds : null; }
+    function secBounds() { if (window.__fcWbOnPage) return { x: -1e7, y: -1e7, width: 2e7, height: 2e7 }; var n = (typeof isolatedRootNode !== 'undefined') ? isolatedRootNode : null; return (n && S.sectionId && Number(n.id) === Number(S.sectionId)) ? n.absoluteBounds : null; }
     function pagePt(cx, cy) {
       var img = document.getElementById('canvasImg'); if (!img || !img.naturalWidth || typeof window.getActiveBounds !== 'function') return null;
       var r = img.getBoundingClientRect(); var cb = window.getActiveBounds(); if (!cb || !cb.width || r.width < 2) return null;
@@ -984,7 +987,7 @@
     function nodesInside(list, out) { (list || []).forEach(function (n) { if (!n) return; out.push(n); nodesInside(n.children, out); }); }
     function containerAt(pt) {
       var tree = (typeof latestPageTree !== 'undefined' && Array.isArray(latestPageTree)) ? latestPageTree : [];
-      var sec = (typeof findNodeById === 'function') ? findNodeById(tree, Number(S.sectionId)) : null;
+      var sec = window.__fcWbOnPage ? { children: tree } : ((typeof findNodeById === 'function') ? findNodeById(tree, Number(S.sectionId)) : null);
       var best = null, bestA = Infinity;
       (sec && sec.children || []).forEach(function (top) {
         var full = top;
@@ -999,7 +1002,7 @@
     }
     function hitLayer(pt) {                                                               // deepest known layer under a point (for Prototype links)
       var tree = (typeof latestPageTree !== 'undefined' && Array.isArray(latestPageTree)) ? latestPageTree : [];
-      var sec = (typeof findNodeById === 'function') ? findNodeById(tree, Number(S.sectionId)) : null, best = null, bestA = Infinity;
+      var sec = window.__fcWbOnPage ? { children: tree } : ((typeof findNodeById === 'function') ? findNodeById(tree, Number(S.sectionId)) : null), best = null, bestA = Infinity;
       (sec && sec.children || []).forEach(function (top) {
         var full = (S.sandboxes[String(top.id)] && S.copyTrees[String(top.id)] && S.copyTrees[String(top.id)].node) || top, all = []; nodesInside([full], all);
         all.forEach(function (n) { var b = n.absoluteBounds; if (!b || isChrome(n.id)) return; if (pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height && b.width * b.height < bestA) { best = n; bestA = b.width * b.height; } });
@@ -1132,7 +1135,7 @@
       ns.forEach(function (n) { var b = n.absoluteBounds; x1 = Math.min(x1, b.x); y1 = Math.min(y1, b.y); x2 = Math.max(x2, b.x + b.width); y2 = Math.max(y2, b.y + b.height); });
       return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
     }
-    function secRoot() { var iso = (typeof isolatedRootNode !== 'undefined') ? isolatedRootNode : null; if (!iso) return null; var live = (typeof findNodeById === 'function') ? findNodeById(liveTree(), Number(iso.id)) : null; return live || iso; }
+    function secRoot() { var iso = (typeof isolatedRootNode !== 'undefined') ? isolatedRootNode : null; if (!iso && window.__fcWbOnPage) return { id: -1, children: liveTree() }; if (!iso) return null; var live = (typeof findNodeById === 'function') ? findNodeById(liveTree(), Number(iso.id)) : null; return live || iso; }
     function selectOnly(t) {
       M.set([t.id]);
       try {
@@ -1395,7 +1398,7 @@
       if (d.scale) { try { if (d.nodes.length === 1) await act({ action: 'scale', nodeId: d.node.id, factor: d.factor || 1 }, ''); else toast('Scale works on one layer at a time.', 'amber'); } catch (_) { } return; }
       ev.preventDefault(); ev.stopPropagation();
       try {
-        if (d.nodes.length > 1) { await act({ action: 'move', nodeIds: d.nodes.map(function (n) { return n.id; }), dx: d.dx, dy: d.dy }); }
+        if (d.nodes.length > 1 || window.__fcWbOnPage) { await act({ action: 'move', nodeIds: d.nodes.map(function (n) { return n.id; }), dx: d.dx, dy: d.dy }); }
         else { window.__fcUnifiedBypass = true; try { if (typeof window.fcCanvasMoveByDelta === 'function') await window.fcCanvasMoveByDelta(d.node.id, d.dx, d.dy, ''); } finally { window.__fcUnifiedBypass = false; } refreshUi(); }
       } catch (err) { toast('✕ ' + String((err && err.message) || err).slice(0, 120), 'error'); }
     }, true);
@@ -1659,8 +1662,8 @@
         return true;
       }
       rs.forEach(function (r) { walk(r, 0); });
-      el.innerHTML = '<input id="wblQ" class="srch" type="text" placeholder="Search layers" value="' + esc(q) + '" spellcheck="false">' + (out.length ? out.join('') : '<div id="fcWbEmpty"><div class="fcwe-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg></div>'+ '<div class="fcwe-t">No workbench active</div>'+ '<div class="fcwe-d">Create a workbench to organize frames, screens, and interactive flows.</div>'+ '<button type="button" id="fcWbNewBtn" class="fcwe-btn">+ New workbench <kbd>⌘W</kbd></button></div>');
-      var nb = document.getElementById('fcWbNewBtn'); if (nb) nb.onclick = function () { if (typeof window.fcWsNewWorkbench === 'function') window.fcWsNewWorkbench(); else if (typeof window.fcWsOpen === 'function') window.fcWsOpen(); };
+      el.innerHTML = '<input id="wblQ" class="srch" type="text" placeholder="Search layers" value="' + esc(q) + '" spellcheck="false">' + (out.length ? out.join('') : '<div id="fcWbEmpty"><div class="fcwe-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg></div>'+ '<div class="fcwe-t">Workbench is empty</div>'+ '<div class="fcwe-d">Add a workbench to start making assets on the canvas, or send an existing asset here with the 🛠 button on a Layer Tree row.</div>'+ '<button type="button" id="fcWbNewBtn" class="fcwe-btn">+ New workbench</button></div>');
+      var nb = document.getElementById('fcWbNewBtn'); if (nb) nb.onclick = function () { if (typeof window.fcAssetWindowOpen === 'function') window.fcAssetWindowOpen(); else if (typeof window.fcWbNewWorkbench === 'function') window.fcWbNewWorkbench(nb); };
       if (keep) { var i = document.getElementById('wblQ'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
     }
     function loadAssets(force) {
@@ -2005,6 +2008,7 @@
   // (the ▲ arrow still collapses the panel, and 🗑 still clears it)
   // The TOP layer of the Workbench = the WORKBENCH section on the main canvas, with every copy (every parent item you sent) inside it.
   async function goToWorkbenchTopLayer(quiet) {
+    if (window.__fcWbPagesMode) return;
     var secId = Number(S.sectionId) || 0;
     var tree = (typeof latestPageTree !== 'undefined' && Array.isArray(latestPageTree)) ? latestPageTree : [];
     var secNode = (secId && typeof findNodeById === 'function') ? findNodeById(tree, secId) : null;
@@ -2028,6 +2032,29 @@
       } finally { allowChrome = false; }
     } catch (_) { allowChrome = false; goTo(secId); }
   }
+  // "+ New workbench": create a blank artboard inside the Workbench on the canvas (this also creates the Workbench
+  // itself the first time), then take the canvas into it so you can draw assets with the Workbench tools.
+  window.fcWbNewWorkbench = async function (btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
+    try {
+      var n = Object.keys(S.creations || {}).length + 1;
+      var out = await api('wb_tool', { action: 'create', kind: 'frame', x: 0, y: 0, width: 390, height: 844 });
+      if (out && out.nodeId) {
+        try { await api('wb_tool', { action: 'set', nodeId: out.nodeId, props: { name: 'Workbench ' + (n < 10 ? '0' + n : n) } }); } catch (_) { }
+      }
+      if (typeof pollState === 'function') await pollState(true);
+      try { updateCopyIds(); render(); } catch (_) { }
+      toast('✓ New workbench ready: draw your assets on the canvas', 'success');
+      await goToWorkbenchTopLayer(true);
+    } catch (err) {
+      var msg = String((err && err.message) || err || 'failed');
+      toast(/Master Orchestrator/i.test(msg)
+        ? 'This studio is Craftlas itself, which is locked against editing its own document. Open another app\'s studio to make assets.'
+        : 'Could not create a workbench: ' + msg, 'amber');
+    } finally {
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '+ New workbench'; }
+    }
+  };
   async function goToWorkbench() {
     // already inside a Workbench item: the header means "top of the item" (the Workbench rules keep you in here)
     if (window.__fcWbActive && wbBase() >= 0) { goWorkbenchTop(); return; }
@@ -2038,7 +2065,7 @@
     var t = ev.target;
     if (!t || !t.closest) return;
     if (!t.closest('#leftTabBar .tb[data-t="unsynced"]')) return;
-    if (tabNavSuppress) return;
+    if (tabNavSuppress || window.__fcWbPagesMode) return;     // pages mode: asset_window.js opens the workbench page instead
     setTimeout(function () { goToWorkbenchTopLayer(true); }, 60);
   }, true);
 
@@ -2083,7 +2110,7 @@
     var t = ev.target;
     if (!t || !t.closest) return;
     if (!t.closest('#leftTabBar .tb[data-t="layers"]')) return;
-    if (tabNavSuppress) return;
+    if (tabNavSuppress || window.__fcWbPagesMode) return;
     if (inWorkbenchNow()) leaveWorkbenchToMainCanvas();               // the tab itself still switches normally right after
   }, true);
 
@@ -2135,6 +2162,7 @@
     '#leftSidebar .layer-item.ls-layer-row.fc-wb-row.sel{background:linear-gradient(90deg,rgba(16,185,129,.32),rgba(16,185,129,.10)) !important;}' +
     '#leftSidebar .layer-item.ls-layer-row.fc-wb-row .ls-layer-name{color:#a7f3d0 !important;font-weight:700 !important;font-family:inherit !important;letter-spacing:.02em;}' +
     '.ls-tree-node:has(> .layer-item.fc-wb-row) > .ls-tree-children-wrap{display:none !important;}' +
+    '.ls-tree-node:has(> .layer-item.fc-wb-row){display:none !important;}' +   /* the Workbench lives in its own tab and window, not in the Layer Tree */
     '#leftSidebar .layer-item.ls-layer-row.fc-wb-row{cursor:pointer;}' +
     '.fc-wb-logo{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;flex-shrink:0;border-radius:6px;background:rgba(16,185,129,.2);border:1px solid rgba(52,211,153,.55);color:#6ee7b7;}' +
     '#leftSidebar .layer-item.ls-layer-row.fc-wb-row .fc-rowq,#leftSidebar .layer-item.ls-layer-row.fc-wb-in .fc-rowq{display:none !important;}' +

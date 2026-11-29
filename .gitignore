@@ -10,3 +10,4 @@ __pycache__/
 *.tmp
 # wireframe documents hold real app/customer data
 *.figcraft
+.ai-keys.json

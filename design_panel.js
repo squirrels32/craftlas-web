@@ -629,7 +629,7 @@
     if (moved > 6 || !target || !target.closest) return;
     // only clicks that start on the canvas itself
     if (!target.closest('#stage')) return;
-    if (target.closest('#leftSidebar, #rightSidebar, header, .fp-header, #protoPlayOverlay, #fcWbTools, #fcWbHelp, #fcWbGen, #fcWbInsp, #fcWbSelect, .quick-sel-pill, .restore-dock-btn, .zen-restore-btn, .stage-left-drawer-fab, .stage-right-drawer-fab, [data-no-close-drawer]')) return;
+    if (target.closest('#leftSidebar, #rightSidebar, header, .fp-header, #protoPlayOverlay, #fcWbTools, #fcWbHelp, #fcWbGen, #fcWbInsp, #fcWbSelect, .quick-sel-pill, .restore-dock-btn, .zen-restore-btn, .stage-left-drawer-fab, .stage-right-drawer-fab, [data-no-close-drawer], .fc-aw, button, input')) return;
     setTimeout(function () {
       try {
         var sel = (typeof currentSelectedNode !== 'undefined') ? currentSelectedNode : null;
@@ -642,11 +642,31 @@
   }, true);
 })();
 
-/* "Workbench" button beside the canvas status HUD (top right): opens the Workbench, same as the Workbench tab. */
+/* Chip beside the canvas status HUD (top right): shows which footer tab (#leftTabBar) is active, with its icon and name. */
 (function () {
   if (window.__fcWbHudButtonV1) return;
   window.__fcWbHudButtonV1 = true;
-  var btn = null;
+  var btn = null, lastSig = '';
+  // mirror the active footer tab: its icon and its name (Layer Tree / Workbench / Context)
+  function syncActive() {
+    if (!btn) return;
+    var tb = document.querySelector('#leftTabBar .tb.active');
+    var name = tb ? (tb.getAttribute('title') || tb.getAttribute('aria-label') || '') : '';
+    var ic = tb ? tb.querySelector('.tb-ic') : null;
+    var sig = (tb && tb.getAttribute('data-t')) + '|' + name;
+    if (sig === lastSig) return;
+    lastSig = sig;
+    btn.innerHTML = (ic ? '<span class="fc-hud-tab-ic" aria-hidden="true">' + ic.innerHTML + '</span>' : '') + '<span class="fc-hud-tab-lbl"></span>';
+    btn.querySelector('.fc-hud-tab-lbl').textContent = name || 'Canvas';
+    btn.setAttribute('data-tab', tb ? tb.getAttribute('data-t') : '');
+    btn.title = name ? 'Active panel: ' + name : 'Active panel';
+    btn.style.display = name ? (window.__fcWbActive ? 'none' : 'inline-flex') : 'none';
+  }
+  (function () {
+    var st = document.createElement('style');
+    st.textContent = '#fcWbHudBtn{display:inline-flex;align-items:center;gap:6px;}#fcWbHudBtn .fc-hud-tab-ic{display:inline-flex;width:14px;height:14px;}#fcWbHudBtn .fc-hud-tab-ic svg{width:14px;height:14px;}';
+    document.head.appendChild(st);
+  })();
   function ensure() {
     var hud = document.getElementById('hudMode');
     if (!hud || !hud.parentElement) return;
@@ -654,22 +674,22 @@
     btn = document.createElement('button');
     btn.type = 'button';
     btn.id = 'fcWbHudBtn';
-    btn.textContent = 'Workbench';
-    btn.title = 'Open the Workbench';
+    btn.textContent = '';
+    btn.title = 'Active panel';
     btn.style.cssText = 'position:relative;z-index:60;pointer-events:auto;margin-left:8px;height:24px;padding:0 10px;border-radius:7px;border:1px solid rgba(129,140,248,0.45);background:rgba(99,102,241,0.16);color:#c7d2fe;font:600 11px Inter,system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
-    btn.onclick = function (e) {
+    btn.onclick = function (e) {                     // brings the active panel's sidebar back if it is hidden
       e.preventDefault(); e.stopPropagation();
-      var tab = document.querySelector('#leftTabBar .tb[data-t="unsynced"]');
       if (typeof toggleDrawer === 'function' && document.getElementById('leftSidebar') && document.getElementById('leftSidebar').classList.contains('collapsed')) toggleDrawer('left', true);
-      if (tab) tab.click();
     };
+    lastSig = '';
     hud.parentElement.appendChild(btn);
     hud.parentElement.style.pointerEvents = 'auto';
   }
   setInterval(function () {
     ensure();
-    if (btn) btn.style.display = window.__fcWbActive ? 'none' : '';
-  }, 600);
+    if (btn) { lastSig = window.__fcWbActive ? 'wb' : lastSig === 'wb' ? '' : lastSig; syncActive(); if (window.__fcWbActive) btn.style.display = 'none'; }
+  }, 300);
+  document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('#leftTabBar .tb')) setTimeout(function () { lastSig = ''; syncActive(); }, 0); }, true);
 })();
 
 /* ==========================================================================
@@ -687,7 +707,7 @@
     if (!t) {
       t = document.createElement('div');
       t.id = 'fcFileToast';
-      t.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:100000;background:#181b26;border:1px solid rgba(255,255,255,0.12);color:#f1f5f9;padding:8px 16px;border-radius:999px;font:500 12px Inter,system-ui,sans-serif;box-shadow:0 12px 30px rgba(0,0,0,.5);opacity:0;transition:opacity .2s';
+      t.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:100000;background:#181b26;border:1px solid rgba(255,255,255,0.12);color:#f1f5f9;padding:8px 16px;border-radius:999px;font:500 12px Inter,system-ui,sans-serif;box-shadow:0 12px 30px rgba(0,0,0,.5);opacity:0;transition:opacity .2s;pointer-events:none';
       document.body.appendChild(t);
     }
     t.textContent = msg;
@@ -893,10 +913,69 @@
     });
   }
 
+  /* ---------- File → Integrate AI: pick Gemini or Claude and save its key (kept on the server) ---------- */
+  function aiAppId() { return (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || ''; }
+  function applyAiLabel(cfg) {
+    if (!cfg || !cfg.label) return;
+    window.__fcAiProvider = cfg;
+    var l = document.querySelector('#ppTopGemBtn .pp-gem-lbl'); if (l && l.textContent !== cfg.label) l.textContent = cfg.label;
+    var b = document.getElementById('ppTopGemBtn'); if (b) b.title = 'Choose ' + cfg.label + ' branch: Wireframe Only vs Apply to App';
+  }
+  function loadAiCfg() {
+    return fetch('/api/ai/config?appId=' + encodeURIComponent(aiAppId()), { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (j) { if (j && j.ok) applyAiLabel(j); return j; }).catch(function () { return null; });
+  }
+  loadAiCfg();
+  setInterval(function () { applyAiLabel(window.__fcAiProvider); }, 1500);   // Play's top bar is rebuilt; keep the label right
+  function openAiDialog() {
+    var old = document.getElementById('fcAiDlg'); if (old) old.remove();
+    var w = document.createElement('div'); w.id = 'fcAiDlg';
+    w.style.cssText = 'position:fixed;inset:0;z-index:100001;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font:13px Inter,system-ui,sans-serif;color:#e2e8f0';
+    w.innerHTML = '<div style="width:420px;background:#151925;border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.6)">' +
+      '<div style="font-weight:700;font-size:16px;margin-bottom:4px">Integrate AI</div>' +
+      '<div style="color:#94a3b8;font-size:12px;margin-bottom:14px">Pick the AI this app uses. The key is stored on the server only and is never shown again.</div>' +
+      '<div id="fcAiProv" style="display:flex;gap:8px;margin-bottom:12px">' +
+      '<button data-p="claude" type="button">Claude</button><button data-p="gemini" type="button">Gemini</button></div>' +
+      '<input id="fcAiKey" type="password" autocomplete="off" spellcheck="false" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0d1018;color:#f1f5f9;font:12px monospace">' +
+      '<div id="fcAiMsg" style="min-height:18px;font-size:11.5px;color:#94a3b8;margin:8px 0 12px"></div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:8px"><button id="fcAiCancel" type="button">Cancel</button><button id="fcAiSave" type="button">Save</button></div></div>';
+    document.body.appendChild(w);
+    var btnCss = 'flex:1;padding:9px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0d1018;color:#e2e8f0;font:600 12.5px Inter,sans-serif;cursor:pointer';
+    w.querySelectorAll('button').forEach(function (b) { b.style.cssText = btnCss; });
+    document.getElementById('fcAiCancel').style.flex = document.getElementById('fcAiSave').style.flex = 'none';
+    document.getElementById('fcAiCancel').style.padding = document.getElementById('fcAiSave').style.padding = '8px 16px';
+    var save = document.getElementById('fcAiSave'); save.style.background = '#2dd4bf'; save.style.color = '#04201c'; save.style.border = 'none';
+    var prov = 'claude', cfg = null, keyEl = document.getElementById('fcAiKey'), msg = document.getElementById('fcAiMsg');
+    function paint() {
+      w.querySelectorAll('#fcAiProv button').forEach(function (b) {
+        var on = b.getAttribute('data-p') === prov;
+        b.style.borderColor = on ? '#2dd4bf' : 'rgba(255,255,255,.14)'; b.style.background = on ? 'rgba(45,212,191,.12)' : '#0d1018';
+      });
+      var saved = cfg && cfg.provider === prov && cfg.hasKey;
+      keyEl.placeholder = saved ? 'Key saved (' + cfg.keyHint + ') — leave blank to keep it' : (prov === 'claude' ? 'sk-ant-…' : 'AIza…');
+    }
+    w.querySelectorAll('#fcAiProv button').forEach(function (b) { b.onclick = function () { prov = b.getAttribute('data-p'); msg.textContent = ''; paint(); }; });
+    w.addEventListener('click', function (e) { if (e.target === w) w.remove(); });
+    document.getElementById('fcAiCancel').onclick = function () { w.remove(); };
+    save.onclick = function () {
+      msg.style.color = '#94a3b8'; msg.textContent = 'Saving…';
+      fetch('/api/ai/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: aiAppId(), provider: prov, key: keyEl.value }) })
+        .then(function (r) { return r.json(); }).then(function (j) {
+          if (!j.ok) { msg.style.color = '#f87171'; msg.textContent = j.error || 'Could not save.'; return; }
+          keyEl.value = ''; applyAiLabel(j); w.remove(); toast(j.label + ' is now this app’s AI' + (j.hasKey ? '' : ' (no key saved yet)'));
+        }).catch(function () { msg.style.color = '#f87171'; msg.textContent = 'Could not reach the server.'; });
+    };
+    paint();
+    loadAiCfg().then(function (j) { if (j && j.ok) { cfg = j; prov = j.hasKey ? j.provider : prov; paint(); } });
+    setTimeout(function () { keyEl.focus(); }, 30);
+  }
+
   /* ---------- File menu (hamburger) ---------- */
   var ITEMS = [
     { label: 'New', run: function () { openPicker(); } },
-    { label: 'Import application', run: function () { toast('Import application is not built yet'); } },
+    { label: 'Import application', run: function () { openImportDialog(); } },
+    { label: 'Scan application', run: function () { scanCurrentApp(); } },
+    { label: 'Integrate AI', run: function () { openAiDialog(); } },
     { sep: true },
     { label: 'Save .figcraft', run: function () { nativeCmd('menu:Save'); } },
     { label: 'Export wireframe', run: function () { nativeCmd('menu:Export'); } },
@@ -951,6 +1030,528 @@
     wrap.appendChild(menu);
     hl.insertBefore(wrap, hl.firstChild);
   }
+
+  // ---- Import application: pick a folder on this server by browsing, then sync it as the app's root ----
+  function openImportDialog() {
+    if (document.getElementById('fcImportDlg')) return;
+    var css = document.createElement('style');
+    css.textContent = '#fcImportDlg{position:fixed;inset:0;z-index:20000;background:rgba(2,6,23,.6);display:flex;align-items:center;justify-content:center;font:500 12.5px Inter,system-ui,sans-serif;color:#e2e8f0;}' +
+      '#fcImportDlg .box{width:560px;max-height:82vh;display:flex;flex-direction:column;background:#14161f;border:1px solid rgba(148,163,184,.16);border-radius:14px;padding:16px;box-shadow:0 30px 80px rgba(0,0,0,.7);}' +
+      '#fcImportDlg h3{margin:0 0 4px;font:650 15px Inter,sans-serif;}#fcImportDlg .sub{color:#64748b;font-size:11.5px;margin-bottom:12px;line-height:1.5;}' +
+      '#fcImportDlg .opts{display:flex;gap:6px;margin-bottom:10px;}#fcImportDlg .opt{flex:1;padding:7px 6px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:#0d0f15;color:#64748b;text-align:center;font-weight:600;font-size:11.5px;}' +
+      '#fcImportDlg .opt.on{border-color:#818cf8;color:#e0e7ff;background:rgba(99,102,241,.18);}#fcImportDlg .opt.off{opacity:.45;}' +
+      '#fcImportDlg .crumb{display:flex;align-items:center;gap:6px;margin-bottom:8px;}' +
+      '#fcImportDlg .crumb .cur{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 11.5px "JetBrains Mono",monospace;color:#c7d2fe;background:#0a0c12;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:7px 9px;}' +
+      '#fcImportDlg .list{flex:1;min-height:200px;max-height:340px;overflow:auto;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0a0c12;padding:4px;}' +
+      '#fcImportDlg .it{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;cursor:pointer;color:#cbd5e1;}#fcImportDlg .it:hover{background:rgba(129,140,248,.12);color:#fff;}' +
+      '#fcImportDlg .it .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+      '#fcImportDlg .tag{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:2px 6px;border-radius:6px;background:rgba(52,211,153,.14);color:#6ee7b7;}' +
+      '#fcImportDlg .tag.git{background:rgba(251,191,36,.14);color:#fcd34d;}' +
+      '#fcImportDlg .empty{color:#64748b;padding:14px;font-size:11.5px;}' +
+      '#fcImportDlg label{display:block;color:#94a3b8;font-size:11px;margin:10px 0 4px;letter-spacing:.04em;text-transform:uppercase;}' +
+      '#fcImportDlg input{width:100%;box-sizing:border-box;height:34px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:#0a0c12;color:#f1f5f9;padding:0 10px;font:500 12.5px Inter,sans-serif;outline:none;}' +
+      '#fcImportDlg input:focus{border-color:#818cf8;}' +
+      '#fcImportDlg .err{color:#fca5a5;font-size:11.5px;min-height:16px;margin-top:8px;}' +
+      '#fcImportDlg .row{display:flex;justify-content:flex-end;gap:8px;margin-top:8px;}' +
+      '#fcImportDlg .btn{height:32px;padding:0 12px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:#0d0f15;color:#cbd5e1;cursor:pointer;font-weight:600;}' +
+      '#fcImportDlg .btn.pri{background:#4f46e5;border-color:#818cf8;color:#fff;}#fcImportDlg .btn:disabled{opacity:.5;cursor:default;}';
+    document.head.appendChild(css);
+    var d = document.createElement('div');
+    d.id = 'fcImportDlg';
+    d.innerHTML = '<div class="box"><h3>Import application</h3>' +
+      '<div class="sub">Find the app\'s root folder, then sync it. Craftlas links it and creates its wireframe. Scanning comes next.</div>' +
+      '<div class="opts"><div class="opt on">Local folder</div><div class="opt off" title="Coming next">Git URL</div><div class="opt off" title="Coming next">Upload zip</div></div>' +
+      '<div class="crumb"><button class="btn" id="fcImpUp" title="Up one folder">↑ Up</button><div class="cur" id="fcImpCur">…</div></div>' +
+      '<div class="list" id="fcImpList"></div>' +
+      '<label>App name</label><input id="fcImpName" placeholder="defaults to the folder name" maxlength="60">' +
+      '<div class="err" id="fcImpErr"></div>' +
+      '<div class="row"><button class="btn" id="fcImpCancel">Cancel</button><button class="btn pri" id="fcImpGo">Sync this folder as app root</button></div></div>';
+    document.body.appendChild(d);
+    var curEl = document.getElementById('fcImpCur'), listEl = document.getElementById('fcImpList');
+    var nameIn = document.getElementById('fcImpName'), errEl = document.getElementById('fcImpErr');
+    var go = document.getElementById('fcImpGo'), upBtn = document.getElementById('fcImpUp');
+    var here = '/root', parent = null;
+    function close() { d.remove(); }
+    document.getElementById('fcImpCancel').onclick = close;
+    d.addEventListener('mousedown', function (e) { if (e.target === d) close(); });
+    d.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    function esc2(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    async function load(p) {
+      errEl.textContent = '';
+      try {
+        var r = await fetch('/api/import/browse?path=' + encodeURIComponent(p || here), { cache: 'no-store' });
+        var j = await r.json().catch(function () { return {}; });
+        if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        here = j.path; parent = j.parent;
+        curEl.textContent = here; curEl.title = here;
+        upBtn.disabled = !parent;
+        if (!nameIn.value) nameIn.placeholder = here.split('/').filter(Boolean).pop() || 'app name';
+        listEl.innerHTML = j.entries.length ? j.entries.map(function (x) {
+          var tag = x.isGit ? '<span class="tag git">git</span>' : (x.isProject ? '<span class="tag">project</span>' : '');
+          return '<div class="it" data-p="' + esc2(x.path) + '" title="' + esc2(x.path) + '"><span>▸</span><span class="nm">' + esc2(x.name) + '</span>' + tag + '</div>';
+        }).join('') : '<div class="empty">No folders here. Use ↑ Up, or sync this folder if it is the app root.</div>';
+      } catch (err) { errEl.textContent = String((err && err.message) || err); }
+    }
+    listEl.addEventListener('click', function (e) {
+      var it = e.target.closest && e.target.closest('.it'); if (it) load(it.getAttribute('data-p'));
+    });
+    upBtn.onclick = function () { if (parent) load(parent); };
+    go.onclick = async function () {
+      errEl.textContent = '';
+      var name = nameIn.value.trim() || (here.split('/').filter(Boolean).pop() || '');
+      go.disabled = true; go.textContent = 'Syncing…';
+      try {
+        var r = await fetch('/api/import/local', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, path: here }) });
+        var j = await r.json().catch(function () { return {}; });
+        if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        toast('Synced ' + j.id + ' (' + j.language + '). It is in the Apps menu now.', 'success');
+        close();
+      } catch (err) {
+        errEl.textContent = String((err && err.message) || err);
+        go.disabled = false; go.textContent = 'Sync this folder as app root';
+      }
+    };
+    load('/root');
+    setTimeout(function () { nameIn.focus(); }, 0);
+  }
+  // ---- Scan review: phase 1 (the stack). Shown after a scan; confirm the stack to save it. ----
+  function esc3(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  var FIELD_LABEL = { language: 'Language', ui: 'UI', platform: 'Platform', device: 'Device', buildTool: 'Build tool',
+    androidGradlePlugin: 'Android Gradle Plugin', kotlin: 'Kotlin', compileSdk: 'compileSdk', targetSdk: 'targetSdk', minSdk: 'minSdk',
+    applicationId: 'Application ID', versionName: 'Version', libraries: 'Libraries', activities: 'Activities' };
+  var SCAN_STEPS = [['reading', 'Read the code'], ['sorting', 'Sort screens and components'], ['engine', 'Start the wireframe engine'],
+    ['screens', 'Draw the screens'], ['components', 'Draw the components'], ['saving', 'Save the wireframe']];
+  function openScanReview(appId, res) {
+    var old = document.getElementById('fcScanDlg'); if (old) old.remove();
+    var css = document.getElementById('fcScanDlgCss');
+    if (!css) {
+      css = document.createElement('style'); css.id = 'fcScanDlgCss';
+      css.textContent = '#fcScanDlg{position:fixed;inset:0;z-index:20000;background:rgba(2,6,23,.6);display:flex;align-items:center;justify-content:center;font:500 12.5px Inter,system-ui,sans-serif;color:#e2e8f0;}' +
+        '#fcScanDlg .box{width:520px;max-height:82vh;display:flex;flex-direction:column;background:#14161f;border:1px solid rgba(148,163,184,.16);border-radius:14px;padding:18px;box-shadow:0 30px 80px rgba(0,0,0,.7);}' +
+        '#fcScanDlg h3{margin:0 0 2px;font:650 15px Inter,sans-serif;}#fcScanDlg .sub{color:#64748b;font-size:11.5px;margin-bottom:12px;line-height:1.5;}' +
+        '#fcScanDlg .phase{align-self:flex-start;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 7px;border-radius:6px;background:rgba(129,140,248,.18);color:#c7d2fe;margin-bottom:10px;}' +
+        '#fcScanDlg .tbl{flex:1;min-height:0;overflow:auto;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0a0c12;}' +
+        '#fcScanDlg .r{display:grid;grid-template-columns:150px 1fr;gap:10px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.05);}#fcScanDlg .r:last-child{border-bottom:0;}' +
+        '#fcScanDlg .k{color:#94a3b8;font-size:11.5px;}#fcScanDlg .v{color:#f1f5f9;word-break:break-word;}#fcScanDlg .src{display:block;color:#64748b;font:500 10.5px "JetBrains Mono",monospace;margin-top:2px;}' +
+        '#fcScanDlg .note{color:#fcd34d;font-size:11.5px;margin-top:10px;line-height:1.5;}' +
+        '#fcScanDlg .row{display:flex;justify-content:flex-end;gap:8px;margin-top:12px;}' +
+        '#fcScanDlg .btn{height:32px;padding:0 14px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:#0d0f15;color:#cbd5e1;cursor:pointer;font-weight:600;}' +
+        '#fcScanDlg .btn.pri{background:#4f46e5;border-color:#818cf8;color:#fff;}#fcScanDlg .btn:disabled{opacity:.5;cursor:default;}' +
+        '#fcScanDlg .err{color:#fca5a5;font-size:11.5px;margin-top:8px;min-height:14px;}' +
+        '#fcScanDlg .warn{margin-top:10px;padding:9px 11px;border-radius:9px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);color:#fcd34d;font-size:11.5px;line-height:1.5;}' +
+        '#fcScanDlg .steps{border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0a0c12;padding:6px;}' +
+        '#fcScanDlg .st{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:#64748b;}' +
+        '#fcScanDlg .st .dot{width:18px;height:18px;border-radius:50%;border:1.5px solid rgba(148,163,184,.35);flex:none;display:grid;place-items:center;font-size:11px;}' +
+        '#fcScanDlg .st.now{color:#f1f5f9;background:rgba(129,140,248,.1);}#fcScanDlg .st.now .dot{border-color:#818cf8;border-top-color:transparent;animation:fcScanSpin .8s linear infinite;}' +
+        '#fcScanDlg .st.ok{color:#cbd5e1;}#fcScanDlg .st.ok .dot{border-color:#34d399;background:rgba(52,211,153,.16);color:#6ee7b7;}' +
+        '#fcScanDlg .st.bad{color:#fca5a5;}#fcScanDlg .st.bad .dot{border-color:#f87171;color:#fca5a5;}' +
+        '#fcScanDlg .live{color:#94a3b8;font:500 11px "JetBrains Mono",monospace;margin-top:10px;min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+        '#fcScanDlg .sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;}' +
+        '#fcScanDlg .sum div{border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0a0c12;padding:10px;text-align:center;}' +
+        '#fcScanDlg .sum b{display:block;font:650 20px Inter,sans-serif;color:#f1f5f9;}#fcScanDlg .sum span{color:#64748b;font-size:11px;}' +
+        '@keyframes fcScanSpin{to{transform:rotate(360deg)}}';
+      document.head.appendChild(css);
+    }
+    var d = document.createElement('div'); d.id = 'fcScanDlg';
+    d.innerHTML = '<div class="box" id="fcScanBox"></div>';
+    document.body.appendChild(d);
+    var box = document.getElementById('fcScanBox'), timer = null, closed = false;
+    function close() { closed = true; if (timer) clearInterval(timer); d.remove(); }
+    d.addEventListener('mousedown', function (e) { if (e.target === d) close(); });
+    d.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+
+    // ---------- screen 1: confirm the stack ----------
+    function showStack(stack, status) {
+      var rows = [];
+      (stack.fields || []).forEach(function (f) {
+        var v = Array.isArray(f.value) ? f.value.join(', ') : String(f.value);
+        rows.push('<div class="r"><div class="k">' + esc3(FIELD_LABEL[f.key] || f.key) + '</div><div class="v">' + esc3(v) + '<span class="src">' + esc3(f.source) + '</span></div></div>');
+      });
+      (stack.compat || []).forEach(function (c) {
+        rows.push('<div class="r"><div class="k">Version: ' + esc3(c.item) + '</div><div class="v">' + esc3(String(c.current)) + '<span class="src">' + esc3(c.note) + '</span></div></div>');
+      });
+      var approved = status === 'stack-approved' || status === 'done' || status === 'failed';
+      box.innerHTML = '<span class="phase">Scan · step 1 of 2</span><h3>Confirm the stack</h3>' +
+        '<div class="sub">The scanner read <b>' + esc3(appId) + '</b>\'s build files and manifest. Check this is right, then start the scan of its screens.</div>' +
+        '<div class="tbl" id="fcScanTbl">' + (rows.join('') || '<div class="r"><div class="k">Nothing found</div><div class="v">No stack markers were found in this folder.</div></div>') + '</div>' +
+        '<div class="note" id="fcScanNote">' + (approved ? 'Stack already approved. Press the button to scan the screens and components.' : (stack.notes || []).map(esc3).join(' ')) + '</div>' +
+        '<div class="warn"><b>Token warning.</b> The scan itself runs on this server and uses no AI tokens. Drawing real screen layouts needs a layout file written from the code by an AI, and that is what uses tokens (a full run of this app took about 15% of a weekly allowance). If the layout file already exists it is reused without new AI work.</div>' +
+        '<div class="err" id="fcScanErr"></div>' +
+        '<div class="row"><button class="btn" id="fcScanCancel">Not now</button><button class="btn pri" id="fcScanApprove">' + (approved ? 'Scan screens' : 'Approve stack and scan') + '</button></div>';
+      document.getElementById('fcScanCancel').onclick = close;
+      document.getElementById('fcScanApprove').onclick = runScan;
+    }
+
+    // ---------- screen 2: the scan running, then its result ----------
+    function showRun(st) {
+      var cur = st.step || 'reading', idx = -1, failed = st.status === 'failed', done = st.status === 'done';
+      SCAN_STEPS.forEach(function (x, i) { if (x[0] === cur) idx = i; });
+      if (done) idx = SCAN_STEPS.length;
+      var list = SCAN_STEPS.map(function (x, i) {
+        var cls = i < idx ? 'ok' : (i === idx ? (failed ? 'bad' : 'now') : '');
+        return '<div class="st ' + cls + '"><span class="dot">' + (i < idx ? '✓' : (i === idx && failed ? '!' : '')) + '</span>' + esc3(x[1]) + '</div>';
+      }).join('');
+      var c = st.counts || {}, sum = '', btns;
+      if (done) {
+        sum = '<div class="sum"><div><b>' + (c.screens || 0) + '</b><span>screens</span></div><div><b>' + (c.components || 0) + '</b><span>components</span></div><div><b>' + (c.lowConfidence || 0) + '</b><span>low confidence</span></div></div>' +
+          '<div class="note" style="color:#94a3b8">' + (c.drawn ? 'Drawn from the code' + (c.layers ? ' (' + c.layers + ' layers)' : '') + '. ' : 'Placeholder frames only: no drawn layout exists for this app yet. ') + 'Everything is marked Unreviewed.</div>';
+        btns = '<button class="btn" id="fcScanAgain">Scan again</button><button class="btn" id="fcScanCmp">View components</button><button class="btn pri" id="fcScanScr">View screens</button>';
+      } else if (failed) {
+        btns = '<button class="btn" id="fcScanCancel2">Close</button><button class="btn pri" id="fcScanAgain">Try again</button>';
+      } else btns = '<button class="btn" id="fcScanCancel2" title="The scan keeps running">Hide</button>';
+      box.innerHTML = '<span class="phase">Scan · step 2 of 2</span><h3>' + (done ? 'Scan finished' : failed ? 'Scan failed' : 'Scanning the app') + '</h3>' +
+        '<div class="sub">' + (done ? 'The wireframe for <b>' + esc3(appId) + '</b> is on the canvas.' : failed ? 'The scan of <b>' + esc3(appId) + '</b> stopped.' : 'Reading <b>' + esc3(appId) + '</b> and writing its wireframe. This window follows each step.') + '</div>' +
+        '<div class="steps">' + list + '</div>' +
+        (failed ? '<div class="err">' + esc3(st.stepText || '') + '</div>' : '<div class="live">' + esc3(done ? '' : (st.stepText || 'Starting…')) + '</div>') + sum +
+        '<div class="row">' + btns + '</div>';
+      var x = document.getElementById('fcScanCancel2'); if (x) x.onclick = close;
+      var a = document.getElementById('fcScanAgain'); if (a) a.onclick = runScan;
+      function go(pid) {
+        close();
+        var here = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || '';
+        if (here !== appId) { if (typeof toast === 'function') toast('Open ' + appId + ' from the Apps menu to see its wireframe.', 'info'); return; }
+        try { if (pid && typeof selectPage === 'function') selectPage(pid); } catch (_) { }
+      }
+      var s1 = document.getElementById('fcScanScr'); if (s1) s1.onclick = function () { go(st.screensPage); };
+      var s2 = document.getElementById('fcScanCmp'); if (s2) s2.onclick = function () { go(st.componentsPage); };
+    }
+    function poll() {
+      fetch('/api/scan/status?appId=' + encodeURIComponent(appId), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        if (closed || !j.ok) return;
+        if (j.status === 'scanning' || j.status === 'done' || j.status === 'failed') showRun(j);
+        if (j.status === 'done' || j.status === 'failed') { clearInterval(timer); timer = null; }
+      }).catch(function () { });
+    }
+    function runScan() {
+      showRun({ status: 'scanning', step: 'reading', stepText: 'Starting…' });
+      fetch('/api/scan/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: appId }) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }); })
+        .then(function (j) { if (typeof toast === 'function') toast(j.note, 'success'); try { if (typeof pollState === 'function') pollState(true); } catch (_) { } poll(); })
+        .catch(function (err) { if (!closed) { if (timer) { clearInterval(timer); timer = null; } showRun({ status: 'failed', step: 'reading', stepText: String((err && err.message) || err) }); } });
+      if (timer) clearInterval(timer);
+      timer = setInterval(poll, 600);
+    }
+
+    box.innerHTML = '<span class="phase">Scan</span><h3>Loading…</h3>';
+    if (res && res.stack) showStack(res.stack, res.status);
+    else fetch('/api/scan/status?appId=' + encodeURIComponent(appId), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.ok || !j.stack) { box.innerHTML = '<h3>No scan yet</h3><div class="sub">' + esc3(j.error || 'Press Scan first.') + '</div>'; return; }
+      if (j.status === 'scanning') { showRun(j); timer = setInterval(poll, 600); } else if (j.status === 'done') showRun(j); else showStack(j.stack, j.status);
+    }).catch(function (err) { box.innerHTML = '<h3>Could not load the scan</h3><div class="sub">' + esc3(String(err)) + '</div>'; });
+  }
+  window.fcOpenScanReview = openScanReview;
+
+  // Scan application (File menu): run phase 1 for the app open in this Studio, then show the stack for approval.
+  async function scanCurrentApp() {
+    var id = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || '';
+    if (!id || id === 'figcraft_android') { toast('Craftlas is the Studio itself. Open a linked app to scan it.', 'amber'); return; }
+    try {
+      var r = await fetch('/api/scan/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: id }) });
+      var j = await r.json().catch(function () { return {}; });
+      if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      openScanReview(id, j);
+    } catch (err) { toast('Scan: ' + String((err && err.message) || err), 'amber'); }
+  }
+  // ---- Review (inside Play): walk the scanned screens and components and approve, flag or remove each one ----
+  (function () {
+    var FILTER = 'all', ITEMS = [], APP = '', WALK = -1;
+    function css() {
+      if (document.getElementById('fcRvCss')) return;
+      var c = document.createElement('style'); c.id = 'fcRvCss';
+      c.textContent = '#fcRvBtn{height:30px;padding:0 11px;border-radius:8px;border:1px solid rgba(245,158,11,.45);background:rgba(245,158,11,.12);color:#fcd34d;font:600 11.5px Inter,sans-serif;cursor:pointer;margin-left:8px;}' +
+        '#fcRvBtn:hover{background:rgba(245,158,11,.22);}' +
+        '#fcRvPanel{position:fixed;top:64px;right:16px;bottom:16px;width:400px;z-index:30000;display:flex;flex-direction:column;background:#14161f;border:1px solid rgba(148,163,184,.18);border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.7);font:500 12px Inter,sans-serif;color:#e2e8f0;}' +
+        '#fcRvPanel .hd{padding:14px 14px 10px;border-bottom:1px solid rgba(255,255,255,.07);}#fcRvPanel h3{margin:0;font:650 14px Inter,sans-serif;}' +
+        '#fcRvPanel .prog{color:#94a3b8;font-size:11.5px;margin-top:4px;}#fcRvPanel .bar{height:5px;border-radius:3px;background:rgba(255,255,255,.07);margin-top:8px;overflow:hidden;}#fcRvPanel .bar i{display:block;height:100%;background:#34d399;}' +
+        '#fcRvPanel .tabs{display:flex;gap:6px;margin-top:10px;}#fcRvPanel .tab{padding:5px 9px;border-radius:7px;border:1px solid rgba(255,255,255,.1);background:#0d0f15;color:#94a3b8;cursor:pointer;font-size:11px;font-weight:600;}#fcRvPanel .tab.on{border-color:#818cf8;color:#fff;background:rgba(99,102,241,.18);}' +
+        '#fcRvPanel .list{flex:1;overflow:auto;padding:6px;}' +
+        '#fcRvPanel .it{padding:9px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.06);margin-bottom:6px;background:#0a0c12;}' +
+        '#fcRvPanel .nm{font-weight:600;color:#f1f5f9;word-break:break-word;}#fcRvPanel .meta{color:#64748b;font-size:10.5px;margin-top:2px;}' +
+        '#fcRvPanel .st{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:2px 6px;border-radius:5px;margin-left:6px;}' +
+        '#fcRvPanel .st.unreviewed{background:rgba(148,163,184,.14);color:#94a3b8;}#fcRvPanel .st.approved{background:rgba(52,211,153,.16);color:#6ee7b7;}#fcRvPanel .st.flagged{background:rgba(245,158,11,.16);color:#fcd34d;}#fcRvPanel .st.removed{background:rgba(248,113,113,.14);color:#fca5a5;}' +
+        '#fcRvPanel .acts{display:flex;gap:6px;margin-top:8px;}#fcRvPanel .acts button{height:26px;padding:0 9px;border-radius:7px;border:1px solid rgba(255,255,255,.1);background:#0d0f15;color:#cbd5e1;cursor:pointer;font-size:11px;font-weight:600;}' +
+        '#fcRvPanel .acts button.ok:hover{border-color:#34d399;color:#6ee7b7;}#fcRvPanel .acts button.fl:hover{border-color:#f59e0b;color:#fcd34d;}#fcRvPanel .acts button.rm:hover{border-color:#f87171;color:#fca5a5;}' +
+        'body.fc-rv-open #protoPlayOverlay{right:432px !important;width:auto !important;}' +
+        '#protoPlayOverlay .pp-topbar .pp-right{flex-wrap:nowrap;min-width:0;}' +
+        '#fcRvBtn{margin-left:0;margin-right:2px;flex:none;}' +
+        'body.fc-rv-open #protoPlayOverlay .pp-topbar .pp-right .pp-btn{font-size:0 !important;gap:0 !important;padding:0 8px !important;min-width:32px;justify-content:center;}' +
+        'body.fc-rv-open #protoPlayOverlay .pp-topbar .pp-right .pp-btn svg{margin:0 !important;}' +
+        'body.fc-rv-open #protoPlayOverlay .pp-topbar .pp-center{min-width:0;overflow:hidden;}' +
+        '#fcShotLayer{position:absolute;inset:0;z-index:80;cursor:crosshair;background:rgba(2,6,23,.25);}' +
+        '#fcShotLayer .box{position:absolute;border:2px solid #22d3ee;background:rgba(34,211,238,.12);}' +
+        '#fcShotLayer .tip{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#0b0f17;color:#e2e8f0;border:1px solid rgba(34,211,238,.5);border-radius:8px;padding:5px 10px;font:600 11.5px Inter,sans-serif;pointer-events:none;}' +
+        '#fcRvPanel .ft{padding:10px 14px;border-top:1px solid rgba(255,255,255,.07);display:flex;justify-content:space-between;align-items:center;}#fcRvPanel .ft button{height:30px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:#0d0f15;color:#cbd5e1;cursor:pointer;font-weight:600;}';
+      document.head.appendChild(c);
+    }
+    function appId() { return (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || ''; }
+    function load() {
+      APP = appId();
+      return fetch('/api/scan/review?appId=' + encodeURIComponent(APP), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        ITEMS = (j && j.ok) ? j.items : []; return ITEMS;
+      }).catch(function () { ITEMS = []; });
+    }
+    function setStatus(name, status) {
+      var it = ITEMS.filter(function (x) { return x.name === name; })[0]; if (it) it.status = status;
+      render();
+      return fetch('/api/scan/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: APP, name: name, status: status }) })
+        .then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) throw new Error(j.error); })
+        .catch(function (err) { if (typeof toast === 'function') toast('Could not save review: ' + err.message, 'amber'); load().then(render); });
+    }
+    function esc4(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function render() {
+      var p = document.getElementById('fcRvPanel'); if (!p) return;
+      var sc = ITEMS.filter(function (x) { return x.kind === 'screen'; }), cp = ITEMS.filter(function (x) { return x.kind === 'component'; });
+      var done = ITEMS.filter(function (x) { return x.status === 'approved' || x.status === 'removed'; }).length;
+      var pct = ITEMS.length ? Math.round(done / ITEMS.length * 100) : 0;
+      var shown = ITEMS.filter(function (x) { return FILTER === 'all' || (FILTER === 'open' ? x.status === 'unreviewed' : x.status === FILTER); });
+      var rows = shown.map(function (x) {
+        var label = { unreviewed: 'Unreviewed', approved: 'Approved', flagged: 'Flagged', removed: 'Removed' }[x.status];
+        return '<div class="it"><div class="nm">' + esc4(x.name) + '<span class="st ' + x.status + '">' + label + '</span></div>' +
+          '<div class="meta">' + (x.kind === 'screen' ? 'Screen' : 'Component') + ' · ' + esc4(x.confidence) + (x.uses != null ? ' · ' + x.uses + '×' : '') + '</div>' +
+          (x.note ? '<div class="meta" style="color:#fcd34d;margin-top:4px;">Note: ' + esc4(x.note) + '</div>' : '') +
+          '<div class="acts"><button class="ok" data-s="approved" data-n="' + esc4(x.name) + '">✓ Approve</button><button class="fl" data-s="flagged" data-n="' + esc4(x.name) + '">⚑ Flag</button><button class="rm" data-s="removed" data-n="' + esc4(x.name) + '">✕ Remove</button>' +
+          (x.status !== 'unreviewed' ? '<button data-s="unreviewed" data-n="' + esc4(x.name) + '">Undo</button>' : '') + '</div></div>';
+      }).join('');
+      if (WALK >= 0) { renderWalk(); return; }
+      p.innerHTML = '<div class="hd"><h3>Review the scan</h3><div class="prog">' + done + ' of ' + ITEMS.length + ' decided · ' + sc.length + ' screens, ' + cp.length + ' components</div><div class="bar"><i style="width:' + pct + '%"></i></div>' +
+        '<button id="fcWkStart" style="margin-top:10px;width:100%;height:34px;border-radius:9px;border:1px solid #818cf8;background:#4f46e5;color:#fff;font:600 12px Inter,sans-serif;cursor:pointer;">▶ Walk through the app, screen by screen</button>' +
+        '<div class="tabs">' + [['all', 'All'], ['open', 'Unreviewed'], ['flagged', 'Flagged'], ['approved', 'Approved']].map(function (t) { return '<span class="tab' + (FILTER === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + '</span>'; }).join('') + '</div></div>' +
+        '<div class="list">' + (rows || '<div class="meta" style="padding:14px">Nothing here. Run a scan first, or change the filter.</div>') + '</div>' +
+        '<div class="ft"><span class="meta">Decisions are saved for this app</span><button id="fcRvClose">Close</button></div>';
+      p.querySelectorAll('.tab').forEach(function (t) { t.onclick = function () { FILTER = t.getAttribute('data-f'); render(); }; });
+      p.querySelectorAll('.acts button').forEach(function (b) { b.onclick = function () { setStatus(b.getAttribute('data-n'), b.getAttribute('data-s')); }; });
+      document.getElementById('fcRvClose').onclick = closePanel;
+      var ws = document.getElementById('fcWkStart');
+      if (ws) ws.onclick = function () { var list = screens(); var first = list.findIndex(function (x) { return x.status === 'unreviewed'; }); WALK = first >= 0 ? first : 0; renderWalk(); };
+    }
+    function closePanel() { WALK = -1; document.body.classList.remove('fc-rv-open'); var p = document.getElementById('fcRvPanel'); if (p) p.remove(); try { window.dispatchEvent(new Event('resize')); } catch (_) { } }
+
+    // ---- Walkthrough: one screen at a time, shown in Play, with what the scan left out and a box for what's missing ----
+    function screens() { return ITEMS.filter(function (x) { return x.kind === 'screen'; }); }
+    function frameIdFor(name) {
+      var sel = document.getElementById('ppScreenSelect'); if (!sel) return 0;
+      var o = [].slice.call(sel.options).filter(function (op) { return op.textContent.replace(/^[^A-Za-z]+/, '').split(' · Unreviewed')[0].trim() === name; })[0];
+      return o ? Number(o.value) : 0;
+    }
+    // In-app screenshot: capture the screen shown in Play (rendered by the wireframe engine), whole or a dragged region
+    function startShot(upload) {
+      var wrap = document.getElementById('ppCanvasWrap'), sel = document.getElementById('ppScreenSelect');
+      if (!wrap || !playOpen() || !sel || !sel.value) { if (typeof toast === 'function') toast('Open a screen in Play first.', 'amber'); return; }
+      var old = document.getElementById('fcShotLayer'); if (old) old.remove();
+      var L = document.createElement('div'); L.id = 'fcShotLayer';
+      L.innerHTML = '<div class="tip">Drag a box to capture part of the screen, or click for the whole screen. Esc cancels.</div>';
+      wrap.appendChild(L);
+      var r0 = wrap.getBoundingClientRect(), start = null, box = null;
+      function frac(e) { return { x: Math.max(0, Math.min(1, (e.clientX - r0.left) / r0.width)), y: Math.max(0, Math.min(1, (e.clientY - r0.top) / r0.height)) }; }
+      function done() { L.remove(); document.removeEventListener('keydown', esc, true); }
+      function esc(e) { if (e.key === 'Escape') { e.preventDefault(); done(); } }
+      document.addEventListener('keydown', esc, true);
+      L.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); start = frac(e); box = document.createElement('div'); box.className = 'box'; L.appendChild(box); });
+      L.addEventListener('mousemove', function (e) {
+        if (!start) return; var p = frac(e);
+        box.style.left = (Math.min(start.x, p.x) * 100) + '%'; box.style.top = (Math.min(start.y, p.y) * 100) + '%';
+        box.style.width = (Math.abs(p.x - start.x) * 100) + '%'; box.style.height = (Math.abs(p.y - start.y) * 100) + '%';
+      });
+      L.addEventListener('mouseup', function (e) {
+        e.stopPropagation(); if (!start) return;
+        var p = frac(e), x0 = Math.min(start.x, p.x), y0 = Math.min(start.y, p.y), w = Math.abs(p.x - start.x), h = Math.abs(p.y - start.y);
+        if (w < 0.02 || h < 0.02) { x0 = 0; y0 = 0; w = 1; h = 1; }          // a click captures the whole screen
+        done();
+        var img = new Image();
+        img.onload = function () {
+          var c = document.createElement('canvas'), sx = Math.round(x0 * img.naturalWidth), sy = Math.round(y0 * img.naturalHeight);
+          c.width = Math.max(1, Math.round(w * img.naturalWidth)); c.height = Math.max(1, Math.round(h * img.naturalHeight));
+          c.getContext('2d').drawImage(img, sx, sy, c.width, c.height, 0, 0, c.width, c.height);
+          c.toBlob(function (blob) { if (blob) upload([new File([blob], 'screenshot.png', { type: 'image/png' })]); }, 'image/png');
+        };
+        img.onerror = function () { if (typeof toast === 'function') toast('Could not render the screen for the screenshot.', 'amber'); };
+        img.src = '/api/canvas.png?rev=shot' + Date.now() + '&isolate=' + encodeURIComponent(sel.value);
+      });
+    }
+    function playOpen() { var ov = document.getElementById('protoPlayOverlay'); return !!(ov && ov.classList.contains('open')); }
+    function showScreen(name) {
+      var tries = 0;
+      if (!playOpen() && typeof window.openProtoPlayer === 'function') window.openProtoPlayer();
+      (function attempt() {
+        var fid = frameIdFor(name);
+        if (playOpen() && fid && typeof window.protoJumpToFrame === 'function') {
+          if (typeof window.setProtoMode === 'function') window.setProtoMode('play');   // render it like the Play button: interactive, full size
+          window.protoJumpToFrame(fid);
+          return;
+        }
+        if (tries++ < 25) setTimeout(attempt, 200);
+        else if (typeof toast === 'function') toast('Could not open ' + name + ' in Play.', 'amber');
+      })();
+    }
+    function saveNote(name, status) {
+      var ta = document.getElementById('fcRvNote'), note = ta ? ta.value : '';
+      var it = ITEMS.filter(function (x) { return x.name === name; })[0]; if (it) { it.note = note; if (status) it.status = status; }
+      return fetch('/api/scan/review', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appId: APP, name: name, status: status || (it && it.status) || 'unreviewed', note: note }) })
+        .then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) throw new Error(j.error); })
+        .catch(function (err) { if (typeof toast === 'function') toast('Could not save: ' + err.message, 'amber'); });
+    }
+    function renderWalk() {
+      var p = document.getElementById('fcRvPanel'); if (!p) return;
+      var list = screens(); if (!list.length) { WALK = -1; render(); return; }
+      if (WALK >= list.length) WALK = list.length - 1;
+      var it = list[WALK];
+      var done = list.filter(function (x) { return x.status === 'approved' || x.status === 'flagged'; }).length;
+      var known = String(it.scanNotes || '').split(/(?<=[.;])\s+/).filter(function (t) { return t.trim().length > 3; });
+      p.innerHTML = '<div class="hd"><h3>Walk through the app</h3><div class="prog">Screen ' + (WALK + 1) + ' of ' + list.length + ' · ' + done + ' checked</div>' +
+        '<div class="bar"><i style="width:' + Math.round(done / list.length * 100) + '%"></i></div></div>' +
+        '<div class="list">' +
+          '<div class="it"><div class="nm">' + esc4(it.name) + '<span class="st ' + it.status + '">' + ({ unreviewed: 'Unchecked', approved: 'Complete', flagged: 'Needs work', removed: 'Removed' }[it.status]) + '</span></div>' +
+          '<div class="meta">' + esc4(it.source || '') + ' · ' + esc4(it.confidence || '') + ' confidence</div></div>' +
+          (known.length ? '<div class="it"><div class="meta" style="color:#fcd34d;font-weight:600;margin-bottom:4px;">The scan says it left out or guessed:</div>' +
+            known.map(function (k) { return '<div class="meta" style="color:#cbd5e1;margin-top:3px;">• ' + esc4(k) + '</div>'; }).join('') + '</div>' : '') +
+          '<div class="it"><div class="meta" style="color:#e2e8f0;font-weight:600;margin-bottom:6px;">What is missing or wrong on this screen?</div>' +
+            '<textarea id="fcRvNote" rows="6" style="width:100%;box-sizing:border-box;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:#06080d;color:#f1f5f9;padding:8px;font:500 12px Inter,sans-serif;resize:vertical;" placeholder="e.g. Search bar missing in the header. Channel rows need the progress bar. Actions menu items not drawn.">' + esc4(it.note || '') + '</textarea>' +
+            '<div class="meta" style="margin-top:4px;">Click through the screen in Play to check it. Notes save when you move on.</div></div>' +
+          '<div class="it" id="fcRvDrop" style="border-style:dashed;"><div class="meta" style="color:#e2e8f0;font-weight:600;margin-bottom:6px;">Screenshots of the real app</div>' +
+            '<div id="fcRvThumbs" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">' +
+              (it.images || []).map(function (f) { var u = '/api/scan/review-image?appId=' + encodeURIComponent(APP) + '&file=' + encodeURIComponent(f);
+                return '<a href="' + u + '" target="_blank" title="Open full size"><img src="' + u + '" style="width:84px;height:56px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.15);"></a>'; }).join('') +
+            '</div>' +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;border:1px solid rgba(129,140,248,.45);background:rgba(99,102,241,.14);color:#c7d2fe;cursor:pointer;font-size:11px;font-weight:600;">＋ Add images<input type="file" id="fcRvFile" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none"></label>' +
+            '<button type="button" id="fcRvShot" title="Capture the screen shown in Play: drag a box, or click once for the whole screen" style="display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;border:1px solid rgba(34,211,238,.5);background:rgba(34,211,238,.12);color:#a5f3fc;cursor:pointer;font-size:11px;font-weight:600;">📸 Screenshot</button></div>' +
+            '<div class="meta" style="margin-top:6px;">Or drop images here, or paste a screenshot (Ctrl+V).</div></div>' +
+        '</div>' +
+        '<div class="ft" style="flex-wrap:wrap;gap:6px;">' +
+          '<button id="fcWkPrev"' + (WALK === 0 ? ' disabled' : '') + '>‹ Back</button>' +
+          '<span style="display:flex;gap:6px;"><button id="fcWkWork" style="border-color:rgba(245,158,11,.5);color:#fcd34d;">⚑ Needs work</button>' +
+          '<button id="fcWkOk" style="border-color:rgba(52,211,153,.5);color:#6ee7b7;">✓ Complete</button></span>' +
+          '<button id="fcWkNext">' + (WALK === list.length - 1 ? 'Finish' : 'Next ›') + '</button>' +
+          '<button id="fcWkExit" style="width:100%;">Back to the list</button></div>';
+      showScreen(it.name);
+      function go(delta, status) {
+        saveNote(it.name, status).then(function () {
+          if (delta > 0 && WALK === list.length - 1) { WALK = -1; FILTER = 'all'; render(); if (typeof toast === 'function') toast('Walkthrough finished. Screens marked Needs work keep your notes.', 'success'); return; }
+          WALK = Math.max(0, Math.min(list.length - 1, WALK + delta)); renderWalk();
+        });
+      }
+      document.getElementById('fcWkPrev').onclick = function () { go(-1); };
+      document.getElementById('fcWkNext').onclick = function () { go(1); };
+      document.getElementById('fcWkOk').onclick = function () { go(1, 'approved'); };
+      document.getElementById('fcWkWork').onclick = function () { go(1, 'flagged'); };
+      document.getElementById('fcWkExit').onclick = function () { saveNote(it.name).then(function () { WALK = -1; render(); }); };
+      function upload(files) {
+        [].slice.call(files || []).filter(function (f) { return /^image\//.test(f.type); }).forEach(function (f) {
+          if (f.size > 8 * 1024 * 1024) { if (typeof toast === 'function') toast(f.name + ' is over 8 MB.', 'amber'); return; }
+          var rd = new FileReader();
+          rd.onload = function () {
+            fetch('/api/scan/review-image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: APP, name: it.name, dataUrl: rd.result }) })
+              .then(function (r) { return r.json(); }).then(function (j) {
+                if (!j.ok) throw new Error(j.error);
+                it.images = j.images;
+                var ta = document.getElementById('fcRvNote'); var keep = ta ? ta.value : null;
+                renderWalk(); if (keep != null) { var t2 = document.getElementById('fcRvNote'); if (t2) t2.value = keep; }
+                if (typeof toast === 'function') toast('Image attached to ' + it.name, 'success');
+              }).catch(function (err) { if (typeof toast === 'function') toast('Upload failed: ' + err.message, 'amber'); });
+          };
+          rd.readAsDataURL(f);
+        });
+      }
+      document.getElementById('fcRvFile').onchange = function () { upload(this.files); this.value = ''; };
+      document.getElementById('fcRvShot').onclick = function () { startShot(upload); };
+      var dz = document.getElementById('fcRvPanel');
+      dz.ondragover = function (e) { e.preventDefault(); document.getElementById('fcRvDrop').style.borderColor = '#818cf8'; };
+      dz.ondragleave = function () { var d0 = document.getElementById('fcRvDrop'); if (d0) d0.style.borderColor = ''; };
+      dz.ondrop = function (e) { e.preventDefault(); upload(e.dataTransfer && e.dataTransfer.files); };
+      window.__fcRvUpload = upload;   // a screenshot pasted anywhere while walking goes to this screen
+      if (!window.__fcRvPasteHooked) {
+        window.__fcRvPasteHooked = true;
+        document.addEventListener('paste', function (e) {
+          if (WALK < 0 || !document.getElementById('fcRvPanel') || typeof window.__fcRvUpload !== 'function') return;
+          var fl = (e.clipboardData && e.clipboardData.files) || [];
+          if (fl.length) { e.preventDefault(); window.__fcRvUpload(fl); }
+        }, true);
+      }
+    }
+    function openPanel() {
+      css(); closePanel();
+      var p = document.createElement('div'); p.id = 'fcRvPanel'; document.body.appendChild(p);
+      document.body.classList.add('fc-rv-open');               // Play makes room for the panel instead of hiding under it
+      setTimeout(function () { try { window.dispatchEvent(new Event('resize')); } catch (_) { } }, 50);
+      p.innerHTML = '<div class="hd"><h3>Review the scan</h3><div class="prog">Loading…</div></div>';
+      load().then(render);
+    }
+    function mount() {
+      var ov = document.getElementById('protoPlayOverlay'); if (!ov) return;
+      var top = ov.querySelector('.pp-topbar .pp-right') || ov.querySelector('.pp-topbar'); if (!top) return;
+      var ex = document.getElementById('fcRvBtn');
+      if (ex) { if (ex.parentNode !== top) top.insertBefore(ex, top.firstChild); return; }
+      css();
+      var b = document.createElement('button'); b.id = 'fcRvBtn'; b.type = 'button'; b.textContent = '✓ Review';
+      b.title = 'Review every scanned screen and component: approve, flag or remove';
+      b.onclick = function (e) { e.stopPropagation(); openPanel(); };
+      top.insertBefore(b, top.firstChild);
+    }
+    var RV_WALKTHROUGH = false;                                // walkthrough retired: review by prompting AI in Interact/Edit Live
+    if (RV_WALKTHROUGH) setInterval(mount, 1000);
+  })();
+  // ---- Device picker for scanned apps: only authorized devices; each layout is generated once and saved ----
+  (function () {
+    var APPID = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || '';
+    var info = null, busy = false;
+    function esc5(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function load() {
+      return fetch('/api/scan/devices?appId=' + encodeURIComponent(APPID), { cache: 'no-store' }).then(function (r) { return r.json(); })
+        .then(function (j) { info = j && j.ok ? j : null; return info; }).catch(function () { info = null; return null; });
+    }
+    function closeModal() { var b = document.getElementById('viewportModalBackdrop'); if (b) b.classList.remove('open'); }
+    function render(grid) {
+      if (!info) return;
+      var tag = { ready: ['Saved', '#6ee7b7'], queued: ['Queued', '#fcd34d'], 'not-generated': ['Not generated', '#94a3b8'] };
+      grid.setAttribute('data-fc-devices', '1');
+      grid.innerHTML = '<div style="grid-column:1/-1;color:#94a3b8;font:500 11.5px Inter,sans-serif;line-height:1.5;margin-bottom:6px;">This app was scanned at its own size. Only these devices are authorized. Each device\'s layout is generated once with AI (uses tokens) and saved in the wireframe; after that, switching is free.</div>' +
+        info.devices.map(function (d) {
+          var t = tag[d.status] || tag['not-generated'];
+          var maxSide = 26, iw = d.w >= d.h ? maxSide : Math.max(11, Math.round(d.w / d.h * maxSide)), ih = d.h > d.w ? maxSide : Math.max(11, Math.round(d.h / d.w * maxSide));
+          return '<button type="button" class="vp-card" data-fc-dev="' + esc5(d.id) + '"><span class="vp-frame-ico" style="width:' + iw + 'px;height:' + ih + 'px;"></span>' +
+            '<span class="vp-card-info"><span class="vp-card-name">' + esc5(d.label) + '</span><span class="vp-card-dims">' + d.w + '×' + d.h + ' · <b style="color:' + t[1] + '">' + t[0] + '</b></span></span></button>';
+        }).join('');
+      // scanned apps: no orientation flips, aspect ratios or custom sizes — those would resize (crop) the fixed layouts
+      var hideSec = function (el) { var sec = el && el.parentNode; if (sec) sec.style.display = 'none'; };
+      hideSec(document.getElementById('vpRatiosRow'));
+      hideSec(document.getElementById('vpCustomW') && document.getElementById('vpCustomW').closest('.vp-custom-row'));
+      var ob = document.querySelector('#viewportModalBackdrop .vp-orient-bar'); if (ob) ob.style.display = 'none';
+      var tt = grid.parentNode && grid.parentNode.querySelector('.vp-sec-title'); if (tt) tt.textContent = 'Authorized devices';
+    }
+    document.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest && e.target.closest('#vpDevicesGrid [data-fc-dev]'); if (!b || !info || busy) return;
+      e.preventDefault(); e.stopPropagation();
+      var d = info.devices.filter(function (x) { return x.id === b.getAttribute('data-fc-dev'); })[0]; if (!d) return;
+      if (d.status === 'ready') { closeModal(); if (typeof selectPage === 'function') selectPage(d.pageId); toast('Showing the ' + d.label + ' layout', 'success'); return; }
+      if (d.status === 'queued') { toast(d.label + ' is queued. Ask the AI to generate queued device layouts.', 'info'); return; }
+      if (!confirm('Generate the ' + d.label + ' layout (' + d.w + '×' + d.h + ')?\n\nThis is an AI layout pass over the app\'s code and uses tokens (the first full scan of a large app used about 15% of a weekly allowance). It is done once and saved in the wireframe.')) return;
+      busy = true;
+      fetch('/api/scan/device-request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: APPID, deviceId: d.id }) })
+        .then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) throw new Error(j.error); toast(j.note, 'success'); return load(); })
+        .then(function () { var g = document.getElementById('vpDevicesGrid'); if (g) render(g); })
+        .catch(function (err) { toast('Could not queue: ' + err.message, 'amber'); })
+        .then(function () { busy = false; });
+    }, true);
+    // whenever the Studio renders its device grid, swap in the authorized devices (scanned apps only)
+    var mo = new MutationObserver(function () {
+      var g = document.getElementById('vpDevicesGrid'); if (!g || !g.children.length || g.querySelector('[data-fc-dev]')) return;
+      if (info) render(g); else load().then(function () { var g2 = document.getElementById('vpDevicesGrid'); if (g2 && info) render(g2); });
+    });
+    (function watch() { var g = document.getElementById('vpDevicesGrid'); if (!g) return setTimeout(watch, 800); mo.observe(g, { childList: true }); })();
+    if (APPID && APPID !== 'figcraft_android') load();
+  })();
+  window.fcOpenImportDialog = openImportDialog;
+  // Opened from the hub's Tools → Code → Wireframe link (#code-to-wireframe): start at Import application
+  (function () {
+    function fromHash() {
+      if (!/^#(code-to-wireframe|plugin=code-to-wireframe)$/i.test(location.hash || '')) return;
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (_) { }
+      setTimeout(openImportDialog, 400);
+    }
+    fromHash();
+    window.addEventListener('hashchange', fromHash);
+  })();
 
   installFileMenu();
   setInterval(installFileMenu, 1500);

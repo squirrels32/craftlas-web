@@ -978,6 +978,10 @@ def apply_viewport_across_all_pages(
         pname = (page.get("name") or "").strip()
         if pname.startswith("00"):
             continue
+        # Scanned and workbench pages are fixed layouts drawn at the app's own canvas size: a device viewport
+        # would only crop them, so they are left as they are.
+        if pname.startswith("Scan") or pname.startswith("WB "):
+            continue
         children = page.get("children") or []
         banners = []
         items = []
@@ -1005,7 +1009,13 @@ def apply_viewport_across_all_pages(
         for ch in items:
             nm = (ch.get("name") or "").strip()
             is_modal = bool(re.search(r"^\d{2}\.M\d+\b|\bModal\b|\bOverlay\b", nm, re.IGNORECASE))
-            if is_modal:
+            is_dropdown = bool(re.search(r"\b(Dropdown|Menu|Popover|Popup|Tooltip)\b", nm, re.IGNORECASE))
+            if is_modal and is_dropdown:
+                # menus / dropdowns keep their own size (they hang under a control); only move them into the grid
+                fw = float(ch.get("width") or 224)
+                fh = float(ch.get("height") or 160)
+                props = {"x": cur_x, "y": cur_y}
+            elif is_modal:
                 if target_w >= 960:
                     fw = min(680, max(440, int(target_w * 0.52)))
                     fh = min(660, max(500, target_h - 80))
@@ -2545,8 +2555,22 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var ok = window.FigCraftAndroid.relaunchInstalledApp(pkg);
               if (!ok) alert((dispName || pkg) + ' is not installed on this device yet.');
             } else {
-              alert('Device app relaunch is available inside the Craftlas Android app.');
+              alert('Device app relaunch is not available in the browser.');
             }
+          };
+
+          // Scan button in an app's row of the Apps menu: queues a scan of that app's linked repo.
+          window.scanTargetApplication = async function(appId, btnEl) {
+            var old = btnEl ? btnEl.textContent : '';
+            if (btnEl) { btnEl.disabled = true; btnEl.textContent = '…'; }
+            try {
+              var r = await fetch('/api/scan/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: appId }) });
+              var j = await r.json().catch(function () { return {}; });
+              if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+              if (typeof window.fcOpenScanReview === 'function') window.fcOpenScanReview(appId, j); else if (typeof showStudioToast === 'function') showStudioToast(j.note, 'success');
+            } catch (err) {
+              if (typeof showStudioToast === 'function') showStudioToast('Scan: ' + String((err && err.message) || err), 'amber');
+            } finally { if (btnEl) { btnEl.disabled = false; btnEl.textContent = old || 'Scan'; } }
           };
 
           window.restartTargetApplication = async function(appId, target, btnEl) {
@@ -2577,7 +2601,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 showStudioToast('Restarted ' + (data.restarted || [id]).join(', '), 'success');
               }
               if (id === DETECTED_APP_ID && (tgt === 'studio' || tgt === 'both')) {
-                setTimeout(function() { location.reload(); }, 650);
+                setTimeout(function() { location.reload(); }, 3500);
               } else {
                 if (btnEl) { btnEl.disabled = false; btnEl.innerHTML = '✓ Restarted'; }
                 setTimeout(function() { window.checkStudioRestartStatus(true); }, 500);
@@ -2606,6 +2630,11 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
               var reasons = (cur.reasons || []).slice();
               var apk = cur.apk || null;
+              // APK rebuild notices only matter inside the installed app shell; never show them to browser viewers.
+              var inAppShell = !!window.FigCraftAndroid;
+              if (!inAppShell && apk && apk.apkRebuildReason) {
+                reasons = reasons.filter(function(r) { return r !== apk.apkRebuildReason; });
+              }
               var devPkg = apk ? readDevicePkgInfo(apk.packageId) : null;
               var needApkUpdate = false;
               if (apk && devPkg && devPkg.installed && Number(apk.serverVersionCode) > Number(devPkg.versionCode || 0)) {
@@ -2615,7 +2644,10 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
               var appsDot = document.querySelector('.apps-pill .apps-ring-dot, #btnHeaderAppsUpgrade span');
               if (appsDot) {
-                var anyNeed = (data.restartRequiredIds && data.restartRequiredIds.length > 0) || needApkUpdate;
+                var anyNeed = needApkUpdate || Object.keys(data.apps).some(function(k) {
+                  var a = data.apps[k] || {};
+                  return a.studioRequiresRestart || a.serviceRequiresRestart || (inAppShell && a.apk && a.apk.apkRebuildRequired);
+                });
                 appsDot.style.borderColor = anyNeed ? '#fbbf24' : '#34d399';
                 appsDot.style.background = anyNeed ? 'rgba(245,158,11,0.35)' : 'transparent';
               }
@@ -2704,6 +2736,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                     '<span style="font-family:JetBrains Mono,monospace;font-size:9.5px;color:' + badgeCol + ';margin-left:6px;flex-shrink:0;">' + badgeTxt + '</span>' +
                   '</button>' +
                   '<button type="button" ' + (isSelfRow ? 'style="display:none" ' : '') + 'title="Save &amp; Restart ' + escSafe(item.displayName) + ' Studio/Service" onclick="event.stopPropagation(); window.restartTargetApplication(\'' + safeId + '\', \'both\', this)" style="height:30px;min-width:30px;padding:0 7px;border-radius:7px;border:1px solid ' + (needsR ? 'rgba(245,158,11,0.55)' : 'rgba(255,255,255,0.09)') + ';background:' + (needsR ? 'rgba(245,158,11,0.18)' : 'rgba(255,255,255,0.04)') + ';color:' + (needsR ? '#fde68a' : '#cbd5e1') + ';font-size:12px;cursor:pointer;flex-shrink:0;">↻</button>' +
+                  '<button type="button" ' + (isSelfRow ? 'style="display:none" ' : '') + 'title="Scan ' + escSafe(item.displayName) + ' (queue a wireframe scan of its repo)" onclick="event.stopPropagation(); window.scanTargetApplication(\'' + safeId + '\', this)" style="height:30px;min-width:30px;padding:0 7px;border-radius:7px;border:1px solid rgba(129,140,248,.35);background:rgba(99,102,241,.14);color:#c7d2fe;font:600 11px Inter,sans-serif;cursor:pointer;">Scan</button>' +
                 '</div>';
               }).join('') +
               '<div class="menu-sep"></div>' +
@@ -5311,6 +5344,22 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               if (typeof showStudioToast === 'function') showStudioToast('Started a fresh thread', 'info');
             };
 
+            // Label each AI turn by the model that actually answered; Claude engines/aliases show "Claude …", never "Gemini"
+            window.fcBrandLabelFor = function(raw, turn) {
+              raw = String(raw || '').toLowerCase();
+              var eng = String((turn && (turn.engine || turn.provider || turn.tank)) || '').toLowerCase();
+              if (raw.indexOf('opus') !== -1) return 'Claude Opus 5.5';
+              if (raw.indexOf('sonnet') !== -1) return 'Claude Sonnet 5.5';
+              if (raw.indexOf('haiku') !== -1) return 'Claude Haiku 5.5';
+              if (raw.indexOf('fable') !== -1) return 'Claude Fable 5.2';
+              if (raw.indexOf('claude') !== -1 || eng.indexOf('claude') !== -1) return 'Claude';
+              if (raw.indexOf('gpt') !== -1) return 'GPT-OSS 120B';
+              if (raw.indexOf('neon') !== -1) return 'Gemini 4 Neon';
+              if (raw.indexOf('flash') !== -1) return 'Gemini 3.8 Flash';
+              if (raw.indexOf('gemini') === -1 && window.__fcAiProvider && window.__fcAiProvider.provider === 'claude') return 'Claude';
+              return 'Gemini 4 Carbon';
+            };
+
             window.openGeminiWithContext = function(withSnapshot) {
               if (IS_SELF_FIGCRAFT) {
                 if (typeof showStudioToast === 'function') showStudioToast('Use Master Orchestrator (:8780) to edit Craftlas itself', 'amber');
@@ -5489,8 +5538,8 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                         '</div>' +
                       '</div>';
                   }
-                  var turnModelRaw = String(t.model || (gemThreadData && gemThreadData.defaultModel) || 'gemini-4-carbon-medium').toLowerCase();
-                  var turnBrandLbl = turnModelRaw.indexOf('claude-opus') !== -1 ? 'Claude Opus 5.5' : (turnModelRaw.indexOf('claude') !== -1 ? 'Claude Sonnet 5.5' : (turnModelRaw.indexOf('gpt') !== -1 ? 'GPT-OSS 120B' : (turnModelRaw.indexOf('neon') !== -1 ? 'Gemini 4 Neon' : (turnModelRaw.indexOf('flash') !== -1 ? 'Gemini 3.8 Flash' : 'Gemini 4 Carbon'))));
+                  var turnModelRaw = String(t.model || (gemThreadData && gemThreadData.defaultModel) || '').toLowerCase();
+                  var turnBrandLbl = window.fcBrandLabelFor(turnModelRaw, t);
                   var turnSpark = turnModelRaw.indexOf('claude') !== -1 ? '❖' : '✦';
                   htmlOut +=
                     '<div class="gem-agent-card">' +
@@ -5522,8 +5571,8 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                       : '') +
                   '</div>';
 
-                var liveModelRaw = String(live.model || (gemThreadData && gemThreadData.defaultModel) || 'gemini-4-carbon-medium').toLowerCase();
-                var liveBrandLbl = liveModelRaw.indexOf('claude-opus') !== -1 ? 'Claude Opus 5.5' : (liveModelRaw.indexOf('claude') !== -1 ? 'Claude Sonnet 5.5' : (liveModelRaw.indexOf('gpt') !== -1 ? 'GPT-OSS 120B' : (liveModelRaw.indexOf('neon') !== -1 ? 'Gemini 4 Neon' : (liveModelRaw.indexOf('flash') !== -1 ? 'Gemini 3.8 Flash' : 'Gemini 4 Carbon'))));
+                var liveModelRaw = String(live.model || (gemThreadData && gemThreadData.defaultModel) || '').toLowerCase();
+                var liveBrandLbl = window.fcBrandLabelFor(liveModelRaw, live);
                 var liveSpark = liveModelRaw.indexOf('claude') !== -1 ? '❖' : '✦';
                 htmlOut +=
                   '<div class="gem-agent-card">' +
@@ -8678,6 +8727,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 var al = window.__fcAliases && window.__fcAliases[r];
                 if (al) return al;
                 if (window.__fcShortOn === false) return r;
+                if (/ · Unreviewed · /.test(r)) return r;          // scanned draft items keep their real name and status
                 var m = r.match(/^\s*(\d+(?:\.[A-Za-z]?\d+)?)\s*[·|:\-–]\s*/);
                 var code = m ? m[1] : '';
                 var kind;
@@ -15054,8 +15104,14 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             js += "\n" + Path(__file__).with_name("wb_tour.js").read_text("utf-8")
         except Exception:
             pass
+        # workshop_float.js (the floating #fcWsPanel window) is retired: the Workbench tab works on #stage itself.
         try:
-            js += "\n" + Path(__file__).with_name("workshop_float.js").read_text("utf-8")
+            js += "\n" + Path(__file__).with_name("workspace_overlay.js").read_text("utf-8")
+            js += "\n" + Path(__file__).with_name("asset_window.js").read_text("utf-8")
+        except Exception:
+            pass
+        try:
+            js += "\n" + Path(__file__).with_name("notes_float.js").read_text("utf-8")
         except Exception:
             pass
         handler._send_bytes(200, "application/javascript; charset=utf-8", js.encode("utf-8"))
@@ -15070,7 +15126,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             engine_ref._iso_png_cache.clear()
         return handled
 
-    if not (path.startswith("/api/console/") or path.startswith("/api/viewport/") or path.startswith("/api/studios/")):
+    if not (path.startswith("/api/console/") or path.startswith("/api/viewport/") or path.startswith("/api/studios/") or path == "/api/notes" or path in ("/api/import/local", "/api/import/browse", "/api/scan/start", "/api/scan/status", "/api/scan/approve", "/api/scan/review", "/api/scan/review-image", "/api/scan/devices", "/api/scan/device-request", "/api/ai/config", "/api/sync/changes", "/api/sync/accept", "/api/sync/git", "/api/sync/git-diff", "/api/sync/git-commit", "/api/sync/git-push", "/api/sync/release", "/api/sync/release-start", "/api/sync/verify", "/api/sync/mark-applied")):
         return False
 
     if method == "OPTIONS":
@@ -15084,7 +15140,203 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
     if path == "/api/studios/list" and method == "GET":
         code, ctype, body = svcmon_request("GET", "/api/wireframes", timeout=10)
+        try:                                   # apps marked hiddenFromMenu in the manifest stay out of the Apps menu
+            _hid = {k for k, v in (json.loads(MANIFEST_PATH.read_text("utf-8")).get("apps") or {}).items() if v.get("hiddenFromMenu")}
+            if _hid and code == 200:
+                _d = json.loads(body.decode("utf-8"))
+                _d["list"] = [i for i in (_d.get("list") or []) if i.get("id") not in _hid]
+                body = json.dumps(_d).encode("utf-8")
+        except Exception:
+            pass
         handler._send_bytes(code, ctype, body)
+        return True
+
+    if path == "/api/scan/review-image" and method == "POST":
+        length = min(int(handler.headers.get("Content-Length", "0")), 12 * 1024 * 1024)
+        raw_body = handler.rfile.read(length) if length > 0 else b"{}"
+        try:
+            from repo_import import review_add_image
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            res = review_add_image(str(data.get("appId") or ""), str(data.get("name") or ""), str(data.get("dataUrl") or ""))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/review-image" and method == "GET":
+        try:
+            from repo_import import review_image_bytes
+            body, ctype = review_image_bytes(str((qs.get("appId") or [""])[0]), str((qs.get("file") or [""])[0]))
+            handler._send_bytes(200, ctype, body)
+        except Exception as exc:
+            handler._send_bytes(404, "text/plain", str(exc).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/devices" and method == "GET":
+        try:
+            from repo_import import devices_get
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **devices_get(str((qs.get("appId") or [""])[0]))}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path in ("/api/sync/verify", "/api/sync/mark-applied"):
+        try:
+            import commit_sync
+            length = int(handler.headers.get("Content-Length", "0"))
+            data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+            fn = commit_sync.verify_screen if path == "/api/sync/verify" else commit_sync.mark_applied
+            out = fn(str(data.get("appId") or ""), str(data.get("screen") or ""))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, "result": out}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path in ("/api/sync/release", "/api/sync/release-start"):
+        try:
+            import commit_sync
+            if path == "/api/sync/release":
+                out = commit_sync.release_info(str((qs.get("appId") or [""])[0]))
+            else:
+                length = int(handler.headers.get("Content-Length", "0"))
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                out = commit_sync.release_start(str(data.get("appId") or ""), str(data.get("notes") or ""), str(data.get("part") or "patch"))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **out}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path in ("/api/sync/git", "/api/sync/git-diff", "/api/sync/git-commit", "/api/sync/git-push"):
+        try:
+            import commit_sync
+            if path == "/api/sync/git":
+                out = commit_sync.git_status(str((qs.get("appId") or [""])[0]))
+            elif path == "/api/sync/git-diff":
+                out = commit_sync.git_diff(str((qs.get("appId") or [""])[0]), str((qs.get("path") or [""])[0]))
+            elif path == "/api/sync/git-push":
+                length = int(handler.headers.get("Content-Length", "0"))
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                out = commit_sync.git_push(str(data.get("appId") or ""))
+            else:
+                length = int(handler.headers.get("Content-Length", "0"))
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                out = commit_sync.git_commit(str(data.get("appId") or ""), str(data.get("message") or ""), list(data.get("paths") or []))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **out}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path in ("/api/sync/changes", "/api/sync/accept"):
+        try:
+            import commit_sync
+            if path == "/api/sync/changes":
+                out = commit_sync.changed_screens(str((qs.get("appId") or [""])[0]))
+            else:
+                length = int(handler.headers.get("Content-Length", "0"))
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                out = commit_sync.accept_screen(str(data.get("appId") or ""), str(data.get("screen") or ""), bool(data.get("force")))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **out}, default=str).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/ai/config":
+        try:
+            from repo_import import ai_config_get, ai_config_set
+            if method == "GET":
+                out = ai_config_get(str((qs.get("appId") or [""])[0]))
+            else:
+                length = int(handler.headers.get("Content-Length", "0"))
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                out = ai_config_set(str(data.get("appId") or ""), str(data.get("provider") or ""), data.get("key"))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **out}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/device-request" and method == "POST":
+        length = int(handler.headers.get("Content-Length", "0"))
+        raw_body = handler.rfile.read(length) if length > 0 else b"{}"
+        try:
+            from repo_import import device_request
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **device_request(str(data.get("appId") or ""), str(data.get("deviceId") or ""))}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/review" and method == "GET":
+        try:
+            from repo_import import review_get
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **review_get(str((qs.get("appId") or [""])[0]))}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/review" and method == "POST":
+        length = int(handler.headers.get("Content-Length", "0"))
+        raw_body = handler.rfile.read(length) if length > 0 else b"{}"
+        try:
+            from repo_import import review_set
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            res = review_set(str(data.get("appId") or ""), str(data.get("name") or ""), str(data.get("status") or ""), data.get("note"))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/status" and method == "GET":
+        try:
+            from repo_import import scan_status
+            res = scan_status(str((qs.get("appId") or [""])[0]))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/approve" and method == "POST":
+        length = int(handler.headers.get("Content-Length", "0"))
+        raw_body = handler.rfile.read(length) if length > 0 else b"{}"
+        try:
+            from repo_import import approve_stack
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            res = approve_stack(str(data.get("appId") or ""))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/scan/start" and method == "POST":
+        length = int(handler.headers.get("Content-Length", "0"))
+        raw_body = handler.rfile.read(length) if length > 0 else b"{}"
+        try:
+            from repo_import import request_scan
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            res = request_scan(str(data.get("appId") or ""))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/import/browse" and method == "GET":
+        try:
+            from repo_import import browse_dirs
+            res = browse_dirs(str((qs.get("path") or [""])[0]))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+        return True
+
+    if path == "/api/import/local" and method == "POST":
+        length = int(handler.headers.get("Content-Length", "0"))
+        raw_body = handler.rfile.read(length) if length > 0 else b"{}"
+        try:
+            from repo_import import import_local_repo
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            res = import_local_repo(str(data.get("name") or ""), str(data.get("path") or ""))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
         return True
 
     if path == "/api/studios/wake" and method == "POST":
@@ -15095,6 +15347,39 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
         payload = json.dumps({"id": app_id, "enabled": True}).encode("utf-8")
         code, ctype, body = svcmon_request("POST", "/api/wireframe/toggle", payload, timeout=20)
         handler._send_bytes(code, ctype, body)
+        return True
+
+    # Notes window (notes_float.js): one plain-text file per application, readable by agents on this server.
+    if path == "/api/notes" and method in ("GET", "POST"):
+        try:
+            notes_dir = Path("/root/output/figcraft/notes")
+            if method == "GET":
+                app_id = str((qs.get("app") or [""])[0])
+                data = {}
+            else:
+                length = min(int(handler.headers.get("Content-Length", "0")), 2_000_000)
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                app_id = str(data.get("app") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", app_id) or app_id.startswith("."):
+                raise ValueError("bad app id")
+            note_path = notes_dir / f"{app_id}.md"
+            if method == "POST":
+                text = str(data.get("text") or "")[:1_000_000]
+                notes_dir.mkdir(parents=True, exist_ok=True)
+                tmp_path = note_path.with_name(note_path.name + ".part")
+                tmp_path.write_text(text, "utf-8")
+                os.replace(tmp_path, note_path)
+            exists = note_path.is_file()
+            res = {
+                "ok": True,
+                "app": app_id,
+                "text": note_path.read_text("utf-8") if exists else "",
+                "updatedAt": note_path.stat().st_mtime if exists else 0,
+                "path": str(note_path),
+            }
+            handler._send_bytes(200, "application/json; charset=utf-8", json.dumps(res).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
         return True
 
     if path == "/api/studios/restart-status" and method == "GET":
@@ -16927,6 +17212,7 @@ def build_studio_html(cfg: dict) -> str:
     }}
     @media (max-width: 640px) {{ .web-status-pill {{ display: none !important; }} }}
     body.in-android-app .web-status-pill {{ display: none !important; }}
+    body:not(.in-android-app) #menuDocsUpdateApkBtn {{ display: none !important; }}
     .status-pill-btn {{
       background: none; border: none; padding: 0; margin: 0; font-family: inherit;
       font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
@@ -17686,7 +17972,24 @@ def build_studio_html(cfg: dict) -> str:
 
     const stage = document.getElementById("stage");
     const panPlane = document.getElementById("panPlane");
-    const canvasImg = document.getElementById("canvasImg");
+    // #canvasBox / #canvasImg were removed from #panPlane (2026-11-28). Code that still looks them up gets
+    // detached stand-ins, so the Studio keeps running without the rendered canvas.
+    window.__fcGhost = window.__fcGhost || (function () {{
+      const cache = {{}};
+      return function (id) {{
+        if (cache[id]) return cache[id];
+        let el;
+        if (id === "canvasImg") {{ el = document.createElement("img"); }}
+        else {{
+          el = document.createElement("div");
+          if (id === "selBox") el.innerHTML = '<span class="sel-handle" data-corner="tl"></span><span class="sel-handle" data-corner="tr"></span><span class="sel-handle" data-corner="bl"></span><span class="sel-handle" data-corner="br"></span>';
+          if (id === "hoverHighlightBox") el.innerHTML = '<span class="hover-hl-tag"></span>';
+        }}
+        el.id = id;
+        return (cache[id] = el);
+      }};
+    }})();
+    const canvasImg = document.getElementById("canvasImg") || window.__fcGhost("canvasImg");
     const leftSidebar = document.getElementById("leftSidebar");
     const rightSidebar = document.getElementById("rightSidebar");
     const geminiDrawer = document.getElementById("geminiDrawer");
@@ -17901,7 +18204,7 @@ def build_studio_html(cfg: dict) -> str:
     }});
 
     function updateSelectionOverlayScale() {{
-      const box = document.getElementById("selBox");
+      const box = (document.getElementById("selBox") || window.__fcGhost("selBox"));
       if (!box || box.style.display === "none") return;
       const inv = 1 / Math.max(0.06, scale);
       const bw = Math.max(2, Math.min(16, 2.5 * inv));
@@ -18684,7 +18987,7 @@ def build_studio_html(cfg: dict) -> str:
     }}
 
     function updateHoverHighlightScale() {{
-      const hbox = document.getElementById("hoverHighlightBox");
+      const hbox = (document.getElementById("hoverHighlightBox") || window.__fcGhost("hoverHighlightBox"));
       if (!hbox || hbox.style.display === "none") return;
       const sc = Math.max(0.06, scale);
       const inv = 1 / sc;
@@ -18712,8 +19015,8 @@ def build_studio_html(cfg: dict) -> str:
     }}
 
     function renderHoverHighlightOverlay(node) {{
-      const hbox = document.getElementById("hoverHighlightBox");
-      const sbox = document.getElementById("selBox");
+      const hbox = (document.getElementById("hoverHighlightBox") || window.__fcGhost("hoverHighlightBox"));
+      const sbox = (document.getElementById("selBox") || window.__fcGhost("selBox"));
       if (!hbox) return;
       if (!node || !node.absoluteBounds || !canvasImg.naturalWidth || !canvasImg.naturalHeight) {{
         hbox.style.display = "none";
@@ -18996,6 +19299,7 @@ def build_studio_html(cfg: dict) -> str:
     stage.addEventListener("wheel", (e) => {{
       if (isInteractiveStageOverlay(e.target)) return;
       e.preventDefault();
+      if (window.__fcCanvasLock) return;   // canvas locked in place
       const factor = e.deltaY < 0 ? 1.13 : 0.885;
       zoomAroundStagePoint(scale * factor, e.clientX, e.clientY);
     }}, {{ passive: false }});
@@ -19013,6 +19317,7 @@ def build_studio_html(cfg: dict) -> str:
       if (!dragging) return;
       if (!dragMoved && Math.hypot(e.clientX - touchStartClientX, e.clientY - touchStartClientY) <= 4) return;
       dragMoved = true;
+      if (window.__fcCanvasLock) return;   // locked: a drag neither moves nor selects
       panX = e.clientX - startX; panY = e.clientY - startY;
       applyTransform();
     }});
@@ -19065,6 +19370,7 @@ def build_studio_html(cfg: dict) -> str:
         const distFromStart = Math.hypot(t.clientX - touchStartClientX, t.clientY - touchStartClientY);
         if (!touchMoved && distFromStart <= 12) return;
         touchMoved = true;
+        if (window.__fcCanvasLock) return;
         panX = t.clientX - startX;
         panY = t.clientY - startY;
         applyTransform();
@@ -19086,6 +19392,7 @@ def build_studio_html(cfg: dict) -> str:
           return;
         }}
 
+        if (window.__fcCanvasLock) {{ prevMidX = midX; prevMidY = midY; prevPinchDist = dist; return; }}
         const newScale = clampScale(scale * (dist / prevPinchDist));
         const actualRatio = newScale / scale;
         panX = midX - (prevMidX - panX) * actualRatio;
@@ -19407,7 +19714,7 @@ def build_studio_html(cfg: dict) -> str:
     }}
 
     function renderSelectionOverlay(node) {{
-      const box = document.getElementById("selBox");
+      const box = (document.getElementById("selBox") || window.__fcGhost("selBox"));
       const target = node || (isolatedRootNode ? isolatedRootNode : null);
       if (!target || !target.absoluteBounds || !canvasImg.naturalWidth) {{
         box.style.display = "none";
@@ -20618,7 +20925,7 @@ def build_studio_html(cfg: dict) -> str:
       if (/FigCraftStudioAndroid/i.test(navigator.userAgent || "")) {{
         window.location.href = `figcraftstudio://termux?dir=${{encodeURIComponent(targetDir)}}&title=${{encodeURIComponent(STUDIO_APP_DISP || '')}}`;
       }} else {{
-        alert(`Copied Termux SSH command to clipboard:\\n\\n${{sshCmd}}\\n\\n(In the Craftlas Android app v1.3.0+, tapping $_ Termux launches the Termux app directly into ${{targetDir}}!)`);
+        alert(`Copied Termux SSH command to clipboard:\\n\\n${{sshCmd}}`);
       }}
     }}
     window.launchTermuxToAppDir = launchTermuxToAppDir;

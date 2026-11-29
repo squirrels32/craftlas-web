@@ -266,6 +266,8 @@ def _build_full_unsynced_state_payload(mcp_port: int, doc_id: int, cfg: dict) ->
             {"document": doc_id, "allPages": True, "depth": 14, "fields": ["name", "type"]},
         )
         for pg in (insp_all.get("pages") or []):
+            if str(pg.get("name") or "").startswith("WB \u00b7 "):
+                continue                    # workbench pages are scratch work, never unsynced app changes
             all_nodes.extend(pg.get("children") or [])
     except Exception:
         pass
@@ -390,6 +392,20 @@ def _parse_first_click_interaction(node: dict) -> tuple[str | None, int | None, 
             if atype in ("navigate", "openOverlay", "swapOverlay", "closeOverlay", "back"):
                 return atype, (int(dest) if dest is not None else None), str(trans)
     return None, None, "instant"
+
+
+def _parse_var_actions(node: dict) -> list:
+    """setVariable actions on a click (e.g. a category row that selects itself and deselects the rest)."""
+    out = []
+    for inter in (node.get("interactions") or []):
+        trig = (inter.get("trigger") or {}).get("type", "onClick")
+        if trig not in ("onClick", "onPress", "mouseDown", "mouseUp"):
+            continue
+        acts = list(inter.get("actions") or []) or ([inter["action"]] if inter.get("action") else [])
+        for act in acts:
+            if act.get("type") == "setVariable" and act.get("variable") is not None:
+                out.append({"variable": act.get("variable"), "value": act.get("value")})
+    return out
 
 
 def _first_paint_hex(paints) -> str:
@@ -567,6 +583,9 @@ def _extract_frame_data_from_node(node: dict, doc_id: int, undo_cnt: int, ep: in
         rh = round(ch_h, 2)
 
         atype, dest_id, trans = _parse_first_click_interaction(cur)
+        var_acts = _parse_var_actions(cur)
+        if not atype and var_acts:
+            atype = "setVariable"
         nid = int(cur["id"])
         nm = (cur.get("name") or "").strip()
         ntype = cur.get("type") or "FRAME"
@@ -592,6 +611,7 @@ def _extract_frame_data_from_node(node: dict, doc_id: int, undo_cnt: int, ep: in
                     "actionType": atype,
                     "destId": dest_id,
                     "transition": trans,
+                    "varActions": var_acts,
                 })
 
             cr = cur.get("cornerRadius")
@@ -604,6 +624,7 @@ def _extract_frame_data_from_node(node: dict, doc_id: int, undo_cnt: int, ep: in
                 "parentId": parent_id,
                 "parentLayout": parent_layout,
                 "layout": cur_layout,
+                "lay": ({k: (cur.get("layout") or {}).get(k) for k in ("gap", "padding", "mainAlign", "crossAlign", "wrap")} if isinstance(cur.get("layout"), dict) else {}),
                 "childIndex": child_idx,
                 "siblingCount": sibling_cnt,
                 "depth": depth,
@@ -1196,6 +1217,25 @@ PROTO_PLAYER_JS = r"""(function(){
         transition: left 0.055s ease-out, top 0.055s ease-out, width 0.055s ease-out, height 0.055s ease-out;
       }
       #protoPlayOverlay:not(.edit-mode) .pp-edit-hover-box, #protoPlayOverlay:not(.edit-mode) #ppEditSelBox { display: none !important; }
+      #ppEditHit { cursor: grab; }
+      .pp-sel-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+      .pp-sel-name { font-weight:700; color:#fff; font-size:13px; word-break:break-word; }
+      .pp-parent-btn { width:100%; height:30px; justify-content:flex-start; color:#c7d2fe !important; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+      .pp-ask-ai-btn { width:100%; height:34px; justify-content:center; border-color:rgba(167,139,250,.55) !important; background:rgba(139,92,246,.16) !important; color:#ede9fe !important; font-weight:700; }
+      .pp-ask-ai-btn:hover { background:rgba(139,92,246,.3) !important; }
+      .pp-sel-kind { flex-shrink:0; font:600 10px Inter,sans-serif; letter-spacing:.05em; text-transform:uppercase; color:#94a3b8; background:rgba(148,163,184,.12); padding:2px 7px; border-radius:6px; }
+      .pp-sel-tip { color:#64748b; font-size:11px; line-height:1.4; }
+      .pp-act-strip.pp-act-2 { display:flex; gap:6px; }
+      .pp-act-strip.pp-act-2 .pp-act-btn { flex:1; }
+      .pp-sec { border:1px solid rgba(255,255,255,.08); border-radius:10px; background:rgba(255,255,255,.02); }
+      .pp-sec > summary { list-style:none; cursor:pointer; display:flex; align-items:center; justify-content:space-between; padding:9px 11px; font:600 12px Inter,sans-serif; color:#e2e8f0; }
+      .pp-sec > summary::-webkit-details-marker { display:none; }
+      .pp-sec > summary::before { content:'▸'; color:#64748b; margin-right:8px; transition:transform .15s; }
+      .pp-sec[open] > summary::before { transform:rotate(90deg); }
+      .pp-sec > summary > span:first-child { flex:1; }
+      .pp-sec-hint { color:#64748b; font-weight:500; font-size:11px; }
+      .pp-sec-body { padding:0 11px 11px; display:flex; flex-direction:column; gap:8px; }
+      body.pp-dragging, body.pp-dragging #ppEditHit { cursor: grabbing !important; }
       .pp-hover-tag {
         position: absolute; left: -1px; bottom: calc(100% + 5px);
         padding: 2px 8px; border-radius: 6px;
@@ -1267,6 +1307,9 @@ PROTO_PLAYER_JS = r"""(function(){
         align-items: center; justify-content: center; padding: 14px;
       }
       .pp-modal-scrim.open { display: flex; }
+      .pp-modal-scrim.pp-anchored { background: transparent; backdrop-filter: none; display: none; padding: 0; }
+      .pp-modal-scrim.pp-anchored.open { display: block; }
+      .pp-modal-scrim.pp-anchored .pp-modal-card { position: absolute; max-width: none; max-height: none; overflow: visible; border-radius: 10px; }
       .pp-modal-card {
         position: relative; max-width: 94%; max-height: 92%;
         border-radius: 14px; overflow: auto;
@@ -2831,12 +2874,13 @@ PROTO_PLAYER_JS = r"""(function(){
         </div>
       </div>
       <div class="pp-right">
-        <button type="button" class="pp-btn pp-icon-btn" id="ppBtnUndo" onclick="window.protoUndoRedo('undo')" title="Undo Live Edit" aria-label="Undo"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7"/><path d="M6.5 4L4 6.5L6.5 9"/></svg></button>
-        <button type="button" class="pp-btn pp-icon-btn pp-desk" id="ppBtnRedo" onclick="window.protoUndoRedo('redo')" title="Redo Live Edit" aria-label="Redo"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 6.5H6a3.5 3.5 0 1 0 0 7h3"/><path d="M9.5 4L12 6.5L9.5 9"/></svg></button>
+        <button type="button" class="pp-btn pp-icon-btn" id="ppBtnUndo" style="display:none !important" onclick="window.protoUndoRedo('undo')" title="Undo Live Edit" aria-label="Undo"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7"/><path d="M6.5 4L4 6.5L6.5 9"/></svg></button>
+        <button type="button" class="pp-btn pp-icon-btn pp-desk" id="ppBtnRedo" style="display:none !important" onclick="window.protoUndoRedo('redo')" title="Redo Live Edit" aria-label="Redo"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 6.5H6a3.5 3.5 0 1 0 0 7h3"/><path d="M9.5 4L12 6.5L9.5 9"/></svg></button>
         <button type="button" class="pp-btn pp-desk" id="ppBtnSave" onclick="window.protoUndoRedo('save')" title="Save .figcraft to disk"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 14h-9A1.5 1.5 0 0 1 2 12.5v-9A1.5 1.5 0 0 1 3.5 2h7.4L14 5.1v7.4a1.5 1.5 0 0 1-1.5 1.5z"/><path d="M11 14V9.5H5V14M5 2v3h5"/></svg><span>Save</span></button>
         <a class="pp-btn pp-desk" id="ppBtnExportFig" href="#" download title="Export / Download updated .figcraft wireframe"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 13h11"/></svg><span>Export</span></a>
-        <button type="button" class="pp-btn pp-reg-top-btn pp-desk" id="ppTopRegBtn" onclick="if(window.toggleAssetRegisterPanel)window.toggleAssetRegisterPanel(event)" title="Open Multi-Asset Register (FROM → TO) — Ctrl+Click or Long-Press assets in Edit Live"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10.5v2A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-2"/><path d="M8 2.5v7.5M5.5 7.5L8 10l2.5-2.5"/></svg><span>Register</span> <span id="ppTopRegBadge" style="font-family:monospace;font-size:10.5px;"></span></button>
+        <button type="button" class="pp-btn pp-reg-top-btn pp-desk" id="ppTopRegBtn" style="display:none !important" onclick="if(window.toggleAssetRegisterPanel)window.toggleAssetRegisterPanel(event)" title="Open Multi-Asset Register (FROM → TO) — Ctrl+Click or Long-Press assets in Edit Live"><svg class="pp-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10.5v2A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-2"/><path d="M8 2.5v7.5M5.5 7.5L8 10l2.5-2.5"/></svg><span>Register</span> <span id="ppTopRegBadge" style="font-family:monospace;font-size:10.5px;"></span></button>
         <div class="pp-gem-wrap" id="ppTopGemWrap">
+          <button type="button" class="pp-btn" id="ppCommitBtn" onclick="window.protoOpenCommit()" title="Review every screen you changed and commit each one to the app" style="border-color:rgba(251,146,60,.5);background:rgba(234,88,12,.14);color:#fdba74;font-weight:600">⇪ Commit to app <span id="ppCommitCount" style="font-family:monospace;font-size:10.5px"></span></button>
           <button type="button" class="pp-btn pp-gem-btn" id="ppTopGemBtn" onclick="window.toggleProtoGeminiMenu(event)" title="Choose Gemini Branch: Wireframe Only vs Apply to App"><span class="pp-gem-star">✦</span><span class="pp-gem-lbl pp-desk">Gemini</span><svg class="pp-ico pp-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg></button>
 
           <div class="pp-gem-menu" id="ppTopGemMenu" onclick="event.stopPropagation()">
@@ -2894,6 +2938,7 @@ PROTO_PLAYER_JS = r"""(function(){
       <aside class="pp-inspector" id="ppInspector">
         <div class="pp-ins-hdr">
           <span>✎ LIVE SCREEN EDITOR</span>
+          <button type="button" id="ppBtnRevertAll" onclick="window.protoRevertAll()" title="Undo every change made since you opened Edit Live (yours and the AI's)" style="margin-left:auto;margin-right:8px;height:26px;padding:0 10px;border-radius:7px;border:1px solid rgba(248,113,113,.4);background:rgba(127,29,29,.25);color:#fca5a5;font:600 11px Inter,sans-serif;cursor:pointer;white-space:nowrap">⟲ Revert all</button>
           <span id="ppInsNodeBadge" style="font-family:monospace;font-size:10.5px;color:#94a3b8;">Hover / click any asset</span>
         </div>
         <div class="pp-ins-body" id="ppInsBody">
@@ -2996,10 +3041,12 @@ PROTO_PLAYER_JS = r"""(function(){
   // Custom screen picker (the native <select> stays hidden and keeps working for the rest of the player)
   function protoScreenOpts() {
     var sel = document.getElementById('ppScreenSelect'); if (!sel) return [];
+    // Only the active resolution's screens: the page (device layout) of the screen being shown
+    var cur = sel.options[sel.selectedIndex], curPage = cur ? cur.getAttribute('data-page') : '';
     return Array.prototype.map.call(sel.options, function(o, i) {
       var modal = /^⧉/.test(o.text);
-      return { id: o.value, name: o.text.replace(/^(⧉|📱)\s*/, ''), modal: modal, on: i === sel.selectedIndex };
-    });
+      return { id: o.value, page: o.getAttribute('data-page') || '', name: o.text.replace(/^(⧉|📱)\s*/, ''), modal: modal, on: i === sel.selectedIndex };
+    }).filter(function(o) { return !curPage || o.page === curPage; });
   }
   function syncProtoScreenLabel() {
     var lb = document.getElementById('ppScreenLabel'); if (!lb) return;
@@ -3064,8 +3111,42 @@ PROTO_PLAYER_JS = r"""(function(){
     if (protoState.open) sizeDeviceShell();
   });
 
+  // Hovering a screen in the Screens menu shows a large preview of it, centred on top of everything
+  (function () {
+    var tmr = null;
+    function pv() {
+      var el = document.getElementById('ppScreenPreview');
+      if (!el) {
+        el = document.createElement('div'); el.id = 'ppScreenPreview';
+        el.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%) scale(.97);z-index:2147483000;pointer-events:none;opacity:0;transition:opacity .12s,transform .12s;background:#0b0d13;border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:10px;box-shadow:0 30px 80px rgba(0,0,0,.7);max-width:70vw;max-height:76vh;display:flex;flex-direction:column;gap:8px;align-items:center';
+        el.innerHTML = '<div class="t" style="font:600 12.5px Inter,sans-serif;color:#e2e8f0;align-self:flex-start"></div><img style="display:block;max-width:calc(70vw - 20px);max-height:calc(76vh - 50px);border-radius:8px;background:#05070b;object-fit:contain">';
+      }
+      var host = document.fullscreenElement || document.getElementById('protoPlayOverlay') || document.body;
+      if (el.parentNode !== host) host.appendChild(el);
+      return el;
+    }
+    function hide() { clearTimeout(tmr); var el = document.getElementById('ppScreenPreview'); if (el) { el.style.opacity = '0'; el.style.transform = 'translate(-50%,-50%) scale(.97)'; } }
+    document.addEventListener('pointerover', function (ev) {
+      var opt = ev.target && ev.target.closest && ev.target.closest('#ppScreenMenu .pp-screen-opt');
+      if (!opt) { if (!(ev.target.closest && ev.target.closest('#ppScreenMenu'))) hide(); return; }
+      var fid = Number(opt.getAttribute('data-fid')); if (!fid) return;
+      clearTimeout(tmr);
+      tmr = setTimeout(function () {
+        var el = pv(), img = el.querySelector('img');
+        el.querySelector('.t').textContent = (opt.querySelector('.n') || opt).textContent;
+        var url = framePngUrl(fid);
+        if (img.getAttribute('src') !== url) { img.style.opacity = '.35'; img.onload = function () { img.style.opacity = '1'; }; img.src = url; }
+        el.style.opacity = '1'; el.style.transform = 'translate(-50%,-50%) scale(1)';
+      }, 120);
+    });
+    document.addEventListener('mouseout', function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest('#ppScreenMenu') && !(ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest('#ppScreenMenu'))) hide();
+    });
+    document.addEventListener('click', hide, true);
+  })();
+
   function framePngUrl(frameId, rev) {
-    return PROXY_BASE + '/api/proto/render.png?appId=' + encodeURIComponent(CUR_APP) + '&studioPort=' + CUR_PORT + '&id=' + frameId + '&rev=' + encodeURIComponent(rev || protoState.bundleRev);
+    return PROXY_BASE + '/api/proto/render.png?appId=' + encodeURIComponent(CUR_APP) + '&studioPort=' + CUR_PORT + '&id=' + frameId + '&rev=' + encodeURIComponent((rev || protoState.bundleRev) + (protoState.stateBust ? ':s' + protoState.stateBust : ''));
   }
 
   function preloadLinkedDestinations(fd) {
@@ -3152,10 +3233,10 @@ PROTO_PLAYER_JS = r"""(function(){
     setTimeout(function() { preloadLinkedDestinations(data); }, 60);
   }
 
-  function openOverlayFrame(destId) {
+  function openOverlayFrame(destId, anchor) {
     if (!destId) return;
     var data = protoState.bundleById[String(destId)];
-    if (!data) return;
+    if (!data) { showBezelFeedback('That overlay is not in the prototype yet'); return; }
     protoState.overlayFrameId = destId;
     protoState.overlayData = data;
 
@@ -3166,17 +3247,32 @@ PROTO_PLAYER_JS = r"""(function(){
     mCard.classList.toggle('has-bleed', Boolean(data.frame && data.frame.hasRenderBleed));
     mCard.style.width = Math.min(shell.clientWidth - (data.frame && data.frame.hasRenderBleed ? 4 : 24), Math.round(data.frame.width * scaleRatio)) + 'px';
 
+    // Small overlays (menus, dropdowns) hang under the control that opened them instead of a centred modal
+    var scrimEl = document.getElementById('ppModalScrim');
+    scrimEl.classList.remove('pp-anchored'); mCard.style.left = ''; mCard.style.top = '';
+    var wrapEl = document.getElementById('ppCanvasWrap');
+    if (anchor && wrapEl && protoState.frameData && data.frame.width < baseLogicalW * 0.5) {
+      scrimEl.classList.add('pp-anchored');
+      scrimEl.classList.add('open');                       // measure while visible
+      var wr = wrapEl.getBoundingClientRect(), sr = scrimEl.getBoundingClientRect();
+      var k = wr.width / Math.max(1, protoState.frameData.frame.width || baseLogicalW);
+      var cw = Math.round(data.frame.width * k);
+      var right = wr.left - sr.left + (anchor.rx + anchor.rw) * k, bottom = wr.top - sr.top + (anchor.ry + anchor.rh) * k;
+      mCard.style.width = cw + 'px';
+      mCard.style.left = Math.max(4, Math.min(sr.width - cw - 4, right - cw)) + 'px';
+      mCard.style.top = Math.round(bottom + 6) + 'px';
+    }
     var mImg = document.getElementById('ppModalImg');
     mImg.src = framePngUrl(destId, data.rev);
     renderHotspotsInto('ppModalHotspots', data.hotspots, true);
-    document.getElementById('ppModalScrim').classList.add('open');
+    scrimEl.classList.add('open');
     syncProtoNavButtons();
   }
 
   window.protoCloseOverlay = function() {
     protoState.overlayFrameId = 0;
     protoState.overlayData = null;
-    document.getElementById('ppModalScrim').classList.remove('open');
+    document.getElementById('ppModalScrim').classList.remove('open', 'pp-anchored');
     syncProtoNavButtons();
   };
 
@@ -3187,6 +3283,15 @@ PROTO_PLAYER_JS = r"""(function(){
     var h = srcData.hotspots[idx];
     var currentContainerId = fromOverlay ? protoState.overlayFrameId : protoState.activeFrameId;
 
+    if (h.actionType === 'setVariable' && h.varActions && h.varActions.length) {
+      if (el && el.classList) { el.classList.add('pulsing'); setTimeout(function() { el.classList.remove('pulsing'); }, 280); }
+      fetch('/api/proto/mutate', { method: 'POST', headers: { 'Content-Type': 'application/json' },     // this app's own Studio
+        body: JSON.stringify({ appId: CUR_APP, studioPort: CUR_PORT, op: 'setvars', actions: h.varActions }) })
+        .then(function(r) { return r.json(); })
+        .then(function() { protoState.stateBust = Date.now(); loadFrameIntoPlayer(currentContainerId, false); })   // new state: don't reuse the cached image
+        .catch(function() { showBezelFeedback('Could not update the screen'); });
+      return;
+    }
     if (h.actionType === 'closeOverlay') {
       window.protoCloseOverlay();
       return;
@@ -3198,7 +3303,7 @@ PROTO_PLAYER_JS = r"""(function(){
     if ((h.actionType === 'openOverlay' || h.actionType === 'swapOverlay') && h.destId) {
       var targetMeta = protoState.manifestFrames.find(function(f){ return f.id === h.destId; });
       if (targetMeta && !targetMeta.isModal) loadFrameIntoPlayer(h.destId, true);
-      else openOverlayFrame(h.destId);
+      else openOverlayFrame(h.destId, fromOverlay ? null : h);
       return;
     }
     if (h.destId) {
@@ -3285,6 +3390,11 @@ PROTO_PLAYER_JS = r"""(function(){
     } else {
       window.protoCloseOverlay();
       renderEditInspector(protoState.selectedLayer);
+      if (protoState.revertBase == null) {                // remember where "Revert all" goes back to
+        fetch('/api/proto/mutate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ appId: CUR_APP, studioPort: CUR_PORT, op: 'history_len' }) })
+          .then(function (r) { return r.json(); }).then(function (j) { if (j && j.ok && protoState.revertBase == null) protoState.revertBase = j.undo; }).catch(function () {});
+      }
     }
     setTimeout(sizeDeviceShell, 30);
   };
@@ -3318,6 +3428,9 @@ PROTO_PLAYER_JS = r"""(function(){
     }
     if (!hits.length) return null;
     var nonBackdrop = hits.filter(function(x) { return !(x.rw >= geomW * 0.95 && x.rh >= geomH * 0.95); });
+    // Edit mode: an empty spot (only full-screen backgrounds under the pointer) selects nothing.
+    // Full-screen layers can still be picked from the layer dropdown.
+    if (!nonBackdrop.length && protoState.mode === 'edit') return null;
     var pool = nonBackdrop.length ? nonBackdrop : hits;
     // In Interact ('play') mode, prefer interactive controls/cards over inner raw text glyph boxes so whole buttons/cards light up cleanly!
     if (protoState.mode === 'play') {
@@ -3498,15 +3611,101 @@ PROTO_PLAYER_JS = r"""(function(){
 
   var ppDragState = null;
   var ppDragJustEnded = false;
+
+  // ---- smart guides while dragging in Edit Live ----
+  // Lines show when the dragged asset's centre or edges line up with a sibling (same parent), and when it is
+  // centred on the screen. The asset snaps to the line. Hold Alt to move freely without snapping.
+  function ppGuideLayer() {
+    var wrap = document.getElementById('ppCanvasWrap'); if (!wrap) return null;
+    var g = document.getElementById('ppGuides');
+    if (!g) {
+      g = document.createElement('div'); g.id = 'ppGuides';
+      g.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:60;';
+      wrap.appendChild(g);
+    }
+    return g;
+  }
+  function ppClearGuides() { var g = document.getElementById('ppGuides'); if (g) g.innerHTML = ''; }
+  function ppSnapAndGuide(st, free) {
+    var g = ppGuideLayer(); if (!g) return;
+    g.innerHTML = '';
+    if (free) return;
+    var fw = st.fw, fh = st.fh, T = 6 * fw / st.rectW;          // ~6 screen pixels
+    var x = st.origRx + st.dxFrame, y = st.origRy + st.dyFrame, w = st.rw, h = st.rh;
+    function best(cands) {
+      var b = null;
+      cands.forEach(function(c) { var d = c.target - c.value; if (Math.abs(d) <= T && (!b || Math.abs(d) < Math.abs(b.d))) b = { d: d, c: c }; });
+      return b;
+    }
+    var xs = [{ value: x + w / 2, target: fw / 2, kind: 'page' }], ys = [{ value: y + h / 2, target: fh / 2, kind: 'page' }];
+    st.sibs.forEach(function(s) {
+      xs.push({ value: x + w / 2, target: s.rx + s.rw / 2, kind: 'center', s: s });
+      xs.push({ value: x, target: s.rx, kind: 'edge', s: s });
+      xs.push({ value: x + w, target: s.rx + s.rw, kind: 'edge', s: s });
+      ys.push({ value: y + h / 2, target: s.ry + s.rh / 2, kind: 'center', s: s });
+      ys.push({ value: y, target: s.ry, kind: 'edge', s: s });
+      ys.push({ value: y + h, target: s.ry + s.rh, kind: 'edge', s: s });
+    });
+    var bx = best(xs), by = best(ys);
+    if (bx) { st.dxFrame += Math.round(bx.d); x = st.origRx + st.dxFrame; }
+    if (by) { st.dyFrame += Math.round(by.d); y = st.origRy + st.dyFrame; }
+    function line(vertical, pos, from, to, kind) {
+      var el = document.createElement('div');
+      var col = kind === 'page' ? '#22d3ee' : (kind === 'center' ? '#f43f5e' : '#fb7185');
+      if (vertical) el.style.cssText = 'position:absolute;width:0;border-left:1px ' + (kind === 'edge' ? 'dashed ' : 'solid ') + col + ';left:' + (pos / fw * 100) + '%;top:' + (from / fh * 100) + '%;height:' + ((to - from) / fh * 100) + '%;';
+      else el.style.cssText = 'position:absolute;height:0;border-top:1px ' + (kind === 'edge' ? 'dashed ' : 'solid ') + col + ';top:' + (pos / fh * 100) + '%;left:' + (from / fw * 100) + '%;width:' + ((to - from) / fw * 100) + '%;';
+      g.appendChild(el);
+      if (kind === 'page') {
+        var tag = document.createElement('span');
+        tag.textContent = vertical ? 'Centre of screen' : 'Middle of screen';
+        tag.style.cssText = 'position:absolute;font:600 10px Inter,sans-serif;color:#0b0f17;background:#22d3ee;padding:1px 5px;border-radius:4px;' +
+          (vertical ? 'left:' + (pos / fw * 100) + '%;top:2px;transform:translateX(-50%);' : 'top:' + (pos / fh * 100) + '%;left:2px;transform:translateY(-50%);');
+        g.appendChild(tag);
+      }
+    }
+    if (bx) {
+      var c = bx.c;
+      if (c.kind === 'page') line(true, c.target, 0, fh, 'page');
+      else line(true, c.target, Math.min(y, c.s.ry), Math.max(y + h, c.s.ry + c.s.rh), c.kind);
+    }
+    if (by) {
+      var c2 = by.c;
+      if (c2.kind === 'page') line(false, c2.target, 0, fw, 'page');
+      else line(false, c2.target, Math.min(x, c2.s.rx), Math.max(x + w, c2.s.rx + c2.s.rw), c2.kind);
+    }
+  }
   (function bindProtoFreeDrag() {
     var hitEl = document.getElementById('ppEditHit');
     if (!hitEl) return;
     hitEl.addEventListener('mousedown', function(ev) {
-      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || protoState.mode !== 'edit' || !protoState.frameData || !protoState.selectedLayer) return;
-      var sel = protoState.selectedLayer;
-      if (sel.parentLayout) return; // Auto-layout children use ↑/↓ reorder instead of free X/Y drag
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || protoState.mode !== 'edit' || !protoState.frameData) return;
+      // Figma-style: press on any asset and drag to move it. Pressing an unselected asset selects it first.
       var hit = hitTestEditLayer(ev, false);
-      if (!hit || hit.id !== sel.id) return;
+      if (!hit) return;
+      // What moves: layers inside a component instance can't move on their own, so grab the outermost instance
+      // (like Figma). If the selected layer already contains the pointer's layer, drag the selected layer.
+      var byId = {};
+      (protoState.frameData.layers || []).forEach(function(l) { byId[l.id] = l; });
+      function outerInstance(l) { var cur = l, top = null, guard = 0; while (cur && guard++ < 64) { if (cur.type === 'INSTANCE') top = cur; cur = byId[cur.parentId]; } return top; }
+      function contains(anc, l) { var cur = l, guard = 0; while (cur && guard++ < 64) { if (cur.id === anc.id) return true; cur = byId[cur.parentId]; } return false; }
+      var curSel = protoState.selectedLayer;
+      var wr0 = document.getElementById('ppCanvasWrap').getBoundingClientRect();
+      var fw0 = protoState.frameData.frame.width || 390, fh0 = protoState.frameData.frame.height || 844;
+      var px = (ev.clientX - wr0.left) / Math.max(1, wr0.width) * fw0, py = (ev.clientY - wr0.top) / Math.max(1, wr0.height) * fh0;
+      var insideSel = curSel && px >= curSel.rx && px <= curSel.rx + curSel.rw && py >= curSel.ry && py <= curSel.ry + curSel.rh;
+      if (curSel && (insideSel || contains(curSel, hit))) hit = outerInstance(curSel) || curSel;   // pressing inside the selection drags the selection
+      else hit = outerInstance(hit) || hit;
+      if (!protoState.selectedLayer || protoState.selectedLayer.id !== hit.id) {
+        selectEditLayer(hit);
+        ppDragJustEnded = false;
+      }
+      var sel = protoState.selectedLayer;
+      if (!sel) return;
+      if (sel.parentLayout) {                    // auto-layout children keep their order-based move
+        if (typeof showBezelFeedback === 'function') showBezelFeedback('Inside auto layout: use ↑/↓ to reorder');
+        return;
+      }
+      ev.preventDefault();
       var wrap = document.getElementById('ppCanvasWrap');
       if (!wrap) return;
       var rect = wrap.getBoundingClientRect();
@@ -3522,6 +3721,11 @@ PROTO_PLAYER_JS = r"""(function(){
         origY: Number(sel.y || 0),
         origRx: Number(sel.rx || 0),
         origRy: Number(sel.ry || 0),
+        rw: Number(sel.rw || 0),
+        rh: Number(sel.rh || 0),
+        sibs: (protoState.frameData.layers || []).filter(function(l) {
+          return l.parentId === sel.parentId && l.id !== sel.id && l.rw > 0 && l.rh > 0;
+        }),
         moved: false,
         dxFrame: 0,
         dyFrame: 0
@@ -3533,8 +3737,10 @@ PROTO_PLAYER_JS = r"""(function(){
       var dyPx = ev.clientY - ppDragState.startClientY;
       if (!ppDragState.moved && Math.hypot(dxPx, dyPx) < 5) return;
       ppDragState.moved = true;
+      document.body.classList.add('pp-dragging');
       ppDragState.dxFrame = Math.round((dxPx / ppDragState.rectW) * ppDragState.fw);
       ppDragState.dyFrame = Math.round((dyPx / ppDragState.rectH) * ppDragState.fh);
+      ppSnapAndGuide(ppDragState, ev.altKey);
       var box = document.getElementById('ppEditSelBox');
       if (box) {
         var nrx = ppDragState.origRx + ppDragState.dxFrame;
@@ -3547,6 +3753,8 @@ PROTO_PLAYER_JS = r"""(function(){
       if (!ppDragState) return;
       var stDrag = ppDragState;
       ppDragState = null;
+      document.body.classList.remove('pp-dragging');
+      ppClearGuides();
       if (!stDrag.moved || (stDrag.dxFrame === 0 && stDrag.dyFrame === 0)) return;
       ppDragJustEnded = true;
       setTimeout(function() { ppDragJustEnded = false; }, 80);
@@ -3804,6 +4012,17 @@ PROTO_PLAYER_JS = r"""(function(){
 
   function selectEditLayer(layer) {
     protoState.selectedLayer = layer || null;
+    // Every Edit Live click becomes the AI's target: the Studio selection (which the AI drawer reads) follows it
+    try {
+      var tgt = layer ? layer.id : (protoState.activeFrameId || 0);
+      if (tgt && tgt !== window.__ppAiTarget) {
+        window.__ppAiTarget = tgt;
+        fetch('/api/select-node?id=' + encodeURIComponent(tgt), { method: 'POST' }).then(function () {
+          if (typeof pollState === 'function') pollState(true);
+          if (typeof window.updateGeminiContextBar === 'function') try { window.updateGeminiContextBar(); } catch (_) {}
+        }).catch(function () {});
+      }
+    } catch (_) {}
     var box = document.getElementById('ppEditSelBox');
     document.getElementById('ppEditHoverBox').style.display = 'none';
     if (!layer || !protoState.frameData) {
@@ -3895,7 +4114,100 @@ PROTO_PLAYER_JS = r"""(function(){
     selectEditLayer(null);
   };
 
-  function renderEditInspector(layer) {
+  // ---- Layer tree at the top of the Edit Live inspector: click a row to select that layer ----
+  var ppTreeOpen = {}, ppTreeShown = (localStorage.getItem('ppTreeShown') !== '0');
+  function ppTreeEsc(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function ppTreeIcon(t) { return ({ TEXT: 'T', INSTANCE: '◇', COMPONENT: '❖', RECTANGLE: '▭', ELLIPSE: '○', GROUP: '▣' })[t] || '#'; }
+  function renderLayerTree(sel) {
+    var body = document.getElementById('ppInsBody'); if (!body) return;
+    var layers = (protoState.frameData && protoState.frameData.layers) || [];
+    var box = document.getElementById('ppLayerTree');
+    if (!box) { box = document.createElement('div'); box.id = 'ppLayerTree'; }
+    if (body.firstChild !== box) body.insertBefore(box, body.firstChild);
+    var kids = {}, byId = {};
+    layers.forEach(function (l) { byId[l.id] = l; var p = l.parentId || 0; (kids[p] = kids[p] || []).push(l); });
+    var roots = layers.filter(function (l) { return !byId[l.parentId]; });
+    if (sel) { var a = byId[sel.parentId]; while (a) { ppTreeOpen[a.id] = true; a = byId[a.parentId]; } }
+    var html = '';
+    function row(l, d) {
+      var has = !!(kids[l.id] && kids[l.id].length), open = ppTreeOpen[l.id] !== undefined ? ppTreeOpen[l.id] : d < 1;
+      var on = (sel && sel.id === l.id) || ((protoState.multiSel || []).indexOf(l.id) >= 0);
+      html += '<div class="pp-lt-row' + (on ? ' on' : '') + '" data-id="' + l.id + '" style="padding-left:' + (6 + d * 12) + 'px">' +
+        '<span class="pp-lt-tw" data-tw="' + l.id + '">' + (has ? (open ? '▾' : '▸') : '') + '</span>' +
+        '<span class="pp-lt-ic">' + ppTreeIcon(l.type) + '</span><span class="pp-lt-nm">' + ppTreeEsc(String(l.name || ('#' + l.id)).split(' · Unreviewed')[0]) + '</span></div>';
+      if (has && open) kids[l.id].forEach(function (c) { row(c, d + 1); });
+    }
+    roots.forEach(function (l) { row(l, 0); });
+    var ms = (protoState.multiSel || []).filter(function (i) { return byId[i]; });
+    var multiHtml = ms.length > 1 ? '<div class="pp-lt-multi"><span>' + ms.length + ' selected</span>' +
+      '<button type="button" data-cmd="object.frameSelection" title="Put them in a new box (frame) you can style and lay out">▣ Put in a box</button>' +
+      '<button type="button" data-cmd="object.group" title="Group them (no box of its own)">Group</button>' +
+      '<button type="button" data-cmd="clear" title="Clear the multi-selection">✕</button></div>'
+      : '<div class="pp-lt-tip">Shift+click rows to select several</div>';
+    box.innerHTML = '<div class="pp-lt-hd"><span>Layers · ' + layers.length + '</span><button type="button" class="pp-lt-tg">' + (ppTreeShown ? 'Hide' : 'Show') + '</button></div>' +
+      (ppTreeShown ? multiHtml + '<div class="pp-lt-list">' + (html || '<div style="padding:8px;color:#64748b">No layers</div>') + '</div>' : '');
+    box.querySelector('.pp-lt-tg').onclick = function (e) { e.stopPropagation(); ppTreeShown = !ppTreeShown; localStorage.setItem('ppTreeShown', ppTreeShown ? '1' : '0'); renderLayerTree(sel); };
+    box.querySelectorAll('.pp-lt-row').forEach(function (r) {
+      r.onclick = function (e) {
+        e.stopPropagation();
+        var tw = e.target.getAttribute && e.target.getAttribute('data-tw');
+        var id = Number(r.getAttribute('data-id'));
+        if (tw) { var cur = ppTreeOpen[id]; ppTreeOpen[id] = !(cur !== undefined ? cur : (r.style.paddingLeft === '6px')); renderLayerTree(sel); return; }
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {           // build a multi-selection for Wrap / Group
+          var ms = protoState.multiSel || (sel ? [sel.id] : []);
+          var at = ms.indexOf(id); if (at >= 0) ms.splice(at, 1); else ms.push(id);
+          protoState.multiSel = ms; renderLayerTree(sel); return;
+        }
+        protoState.multiSel = null;
+        if (typeof window.protoPickLayerById === 'function') window.protoPickLayerById(id);
+      };
+    });
+    var bar = box.querySelector('.pp-lt-multi');
+    if (bar) bar.querySelectorAll('button[data-cmd]').forEach(function (b) {
+      b.onclick = function (e) { e.stopPropagation(); window.protoStructure(b.getAttribute('data-cmd'), protoState.multiSel); };
+    });
+    var onEl = box.querySelector('.pp-lt-row.on'); if (onEl && onEl.scrollIntoView) onEl.scrollIntoView({ block: 'nearest' });
+  }
+  if (!document.getElementById('ppLayerTreeCss')) {
+    var ltc = document.createElement('style'); ltc.id = 'ppLayerTreeCss';
+    ltc.textContent = '#ppLayerTree{margin:0 0 10px;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0b0d13;overflow:hidden}' +
+      '#ppLayerTree .pp-lt-hd{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;font:600 10.5px Inter,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8;border-bottom:1px solid rgba(255,255,255,.06)}' +
+      '#ppLayerTree .pp-lt-tg{background:none;border:0;color:#7dd3fc;font:600 10.5px Inter,sans-serif;cursor:pointer;text-transform:none}' +
+      '#ppLayerTree{flex:none}' +
+      '#ppLayerTree .pp-lt-tip{padding:5px 10px;font:11px Inter,sans-serif;color:#475569;border-bottom:1px solid rgba(255,255,255,.04)}' +
+      '#ppLayerTree .pp-lt-multi{display:flex;align-items:center;gap:6px;padding:6px 8px;background:rgba(45,212,191,.08);border-bottom:1px solid rgba(45,212,191,.25);font:600 11.5px Inter,sans-serif;color:#5eead4}' +
+      '#ppLayerTree .pp-lt-multi span{margin-right:auto}' +
+      '#ppLayerTree .pp-lt-multi button{height:26px;padding:0 9px;border-radius:7px;border:1px solid rgba(45,212,191,.45);background:#0b0d13;color:#99f6e4;font:600 11px Inter,sans-serif;cursor:pointer}' +
+      '#ppLayerTree .pp-lt-list{max-height:280px;min-height:120px;overflow-y:auto;overscroll-behavior:contain;padding:3px 0;resize:vertical}' +
+      '#ppLayerTree .pp-lt-list::-webkit-scrollbar{width:8px}#ppLayerTree .pp-lt-list::-webkit-scrollbar-thumb{background:#334155;border-radius:4px}' +
+      '#ppInsBody .pp-ai-ref{font:12px Inter,sans-serif;color:#c4b5fd;background:rgba(139,92,246,.1);border:1px solid rgba(167,139,250,.25);border-radius:8px;padding:6px 9px;line-height:1.4}' +
+      '#ppInsBody .pp-ai-ref span{color:#64748b;font-size:11px}' +
+      '#ppInsBody .pp-seg-row{display:flex;gap:4px;flex-wrap:wrap}' +
+      '#ppInsBody .pp-lyb{flex:1 1 auto;min-width:0;height:30px;padding:0 8px;border-radius:7px;border:1px solid rgba(255,255,255,.1);background:#0b0d13;color:#94a3b8;font:500 11.5px Inter,sans-serif;cursor:pointer;white-space:nowrap}' +
+      '#ppInsBody .pp-lyb:hover{color:#e2e8f0;border-color:rgba(255,255,255,.2)}' +
+      '#ppInsBody .pp-lyb.on{background:rgba(45,212,191,.14);border-color:#2dd4bf;color:#5eead4}' +
+      '#ppLayerTree .pp-lt-row{display:flex;align-items:center;gap:5px;height:24px;padding-right:8px;font:12px Inter,sans-serif;color:#cbd5e1;cursor:pointer;white-space:nowrap}' +
+      '#ppLayerTree .pp-lt-row:hover{background:rgba(255,255,255,.05)}' +
+      '#ppLayerTree .pp-lt-row.on{background:rgba(245,158,11,.16);color:#fcd34d}' +
+      '#ppLayerTree .pp-lt-tw{width:12px;flex:none;color:#64748b;text-align:center}' +
+      '#ppLayerTree .pp-lt-ic{width:14px;flex:none;color:#64748b;font-size:10.5px;text-align:center}' +
+      '#ppLayerTree .pp-lt-nm{overflow:hidden;text-overflow:ellipsis}' +
+      '#ppInsBody{display:flex;flex-direction:column;gap:10px}' +
+      '#ppInsBody .pp-sel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 0}' +
+      '#ppInsBody .pp-sel-name{font:600 15px Inter,sans-serif;color:#f1f5f9;line-height:1.3}' +
+      '#ppInsBody .pp-parent-btn{height:auto;padding:4px 0;background:none;border:0;color:#7dd3fc;font:500 11.5px Inter,sans-serif;justify-content:flex-start;text-align:left;white-space:normal}' +
+      '#ppInsBody .pp-parent-btn:hover{color:#bae6fd;text-decoration:underline}' +
+      '#ppInsBody details.pp-sec{border:1px solid rgba(255,255,255,.07);border-radius:10px;background:#0f121a;margin:0}' +
+      '#ppInsBody details.pp-sec>summary{padding:11px 12px;font:600 13px Inter,sans-serif;color:#e2e8f0;cursor:pointer}' +
+      '#ppInsBody details.pp-sec .pp-sec-hint{font:400 11.5px Inter,sans-serif;color:#64748b}' +
+      '#ppInsBody details.pp-sec>.pp-sec-body{padding:2px 12px 12px;display:flex;flex-direction:column;gap:9px}' +
+      '#ppInsBody .pp-sub-lbl{font:600 10.5px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#64748b;margin-top:4px}' +
+      '#ppInsBody .pp-ins-foot{position:sticky;bottom:0;margin:4px -2px 0;padding:10px 2px 4px;background:linear-gradient(180deg,rgba(11,13,19,0),#0b0d13 30%);display:flex;flex-direction:column;gap:8px}';
+    document.head.appendChild(ltc);
+  }
+
+  function renderEditInspector(layer) { renderEditInspectorCore(layer); try { renderLayerTree(layer); } catch (_) {} }
+  function renderEditInspectorCore(layer) {
     var badge = document.getElementById('ppInsNodeBadge');
     var body = document.getElementById('ppInsBody');
     if (!body) return;
@@ -3906,8 +4218,17 @@ PROTO_PLAYER_JS = r"""(function(){
           '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(l.name) + '</span>' +
           '<span style="font-family:monospace;font-size:10px;color:#94a3b8;">' + esc(l.type) + '</span></button>';
       }).join('');
+      // one compact dropdown instead of a tall list of layer buttons
+      var quickSelect = '<select class="pp-quick-layer-select" style="width:100%;height:32px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:#0a0c12;color:#e2e8f0;padding:0 8px;font:500 12px Inter,sans-serif;" ' +
+        'onchange="if(this.value){window.protoPickLayerById(Number(this.value));}">' +
+        '<option value="">Pick a layer… (' + (((protoState.frameData && protoState.frameData.layers) || []).length) + ')</option>' +
+        ((protoState.frameData && protoState.frameData.layers) || []).map(function(l) {
+          return '<option value="' + l.id + '">' + esc(l.name) + ' · ' + esc(l.type) + '</option>';
+        }).join('') + '</select>';
+      var palOpen = false; try { palOpen = !!JSON.parse(localStorage.getItem('ppSecOpen') || '{}')['Add a component']; } catch (_) {}
       body.innerHTML =
-        renderBlockPaletteHtml(null) +
+        '<details class="pp-sec" data-sec="Add a component" ontoggle="try{var m=JSON.parse(localStorage.getItem(\'ppSecOpen\')||\'{}\');m[this.dataset.sec]=this.open;localStorage.setItem(\'ppSecOpen\',JSON.stringify(m));}catch(_){}"' + (palOpen ? ' open' : '') + '><summary><span>Add a component</span><span class="pp-sec-hint">button, text, card…</span></summary><div class="pp-sec-body">' +
+        renderBlockPaletteHtml(null) + '</div></details>' +
         '<div class="pp-gem-split-box">' +
           '<div class="pp-lbl" style="color:#c4b5fd;display:flex;align-items:center;justify-content:space-between;"><span>✦ Edit Screen w/ Gemini</span><span style="font-weight:500;color:#94a3b8;text-transform:none;">Choose branch</span></div>' +
           '<div class="pp-row2">' +
@@ -3916,7 +4237,7 @@ PROTO_PLAYER_JS = r"""(function(){
           '</div>' +
         '</div>' +
         '<div style="color:#cbd5e1;line-height:1.45;">Hover &amp; click any block on the canvas to edit, clone (<b>Ctrl+D</b>), reorder, or pick below:</div>' +
-        '<div style="display:flex;flex-direction:column;gap:5px;">' + quickRows + '</div>';
+        quickSelect;
       return;
     }
 
@@ -3936,83 +4257,500 @@ PROTO_PLAYER_JS = r"""(function(){
     var isTo = Boolean(regState && regState.toItem && regState.toItem.id === layer.id);
     var dis = protoState.blockBusy ? ' disabled' : '';
 
-    var html = '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
-      '<div style="font-weight:700;color:#fff;font-size:13px;word-break:break-word;">' + esc(layer.name) + '</div>' +
-      '<span style="font-family:monospace;font-size:10px;color:#94a3b8;flex-shrink:0;">' + (layer.parentLayout ? ('Auto:' + layer.parentLayout.slice(0,4)) : 'Free XY') + '</span>' +
-    '</div>';
-
-    // Instant 0ms Clone / Reorder-or-Nudge / Delete strip
-    if (layer.parentLayout) {
-      html += '<div class="pp-act-strip">' +
-        '<button type="button" class="pp-act-btn dup"' + dis + ' onclick="window.protoDuplicateSelected()" title="Clone selected block in-place (Ctrl/Cmd+D)">⧉ Duplicate</button>' +
-        '<button type="button" class="pp-act-btn"' + dis + ' onclick="window.protoReorderSelected(-1)" title="Move earlier in Auto-Layout stack">↑ Up</button>' +
-        '<button type="button" class="pp-act-btn"' + dis + ' onclick="window.protoReorderSelected(1)" title="Move later in Auto-Layout stack">↓ Down</button>' +
-        '<button type="button" class="pp-act-btn del"' + dis + ' onclick="window.protoDeleteSelected()" title="Delete selected block (Delete key)">🗑 Del</button>' +
-      '</div>';
-    } else {
-      html += '<div class="pp-act-strip">' +
-        '<button type="button" class="pp-act-btn dup"' + dis + ' onclick="window.protoDuplicateSelected()" title="Clone selected block below (Ctrl/Cmd+D)">⧉ Duplicate</button>' +
-        '<button type="button" class="pp-act-btn"' + dis + ' onclick="window.protoStepNudge(0, -12, event)" title="Nudge Up (Shift=36px, or drag directly on canvas)">↑ -12y</button>' +
-        '<button type="button" class="pp-act-btn"' + dis + ' onclick="window.protoStepNudge(0, 12, event)" title="Nudge Down (Shift=36px, or drag directly on canvas)">↓ +12y</button>' +
-        '<button type="button" class="pp-act-btn del"' + dis + ' onclick="window.protoDeleteSelected()" title="Delete selected block (Delete key)">🗑 Del</button>' +
-      '</div>';
+    // ---- Selected asset: the everyday controls first, everything else folded into sections ----
+    function sec(title, hint, inner, open) {
+      var mem = null; try { mem = JSON.parse(localStorage.getItem('ppSecOpen') || '{}')[title]; } catch (_) {}
+      if (mem !== undefined && mem !== null) open = mem;
+      return '<details class="pp-sec" data-sec="' + title + '" ontoggle="try{var m=JSON.parse(localStorage.getItem(\'ppSecOpen\')||\'{}\');m[this.dataset.sec]=this.open;localStorage.setItem(\'ppSecOpen\',JSON.stringify(m));}catch(_){}"' + (open ? ' open' : '') + '><summary><span>' + title + '</span><span class="pp-sec-hint">' + hint + '</span></summary><div class="pp-sec-body">' + inner + '</div></details>';
     }
+    var kind = layer.type === 'INSTANCE' ? 'Component' : (layer.type === 'TEXT' ? 'Text' : (layer.type === 'FRAME' ? 'Frame' : layer.type.charAt(0) + layer.type.slice(1).toLowerCase()));
+    var parentL = (protoState.frameData.layers || []).filter(function(x) { return x.id === layer.parentId; })[0];
+    var html = '<div class="pp-sel-head"><div class="pp-sel-name">' + esc(layer.name) + '</div><span class="pp-sel-kind">' + kind + '</span></div>' +
+      (parentL ? '<button type="button" class="pp-btn pp-parent-btn" onclick="window.protoSelectParent()" title="Select the layer that contains this one (Esc)">↑ Select parent: ' + esc(String(parentL.name).slice(0, 34)) + '</button>' : '');
 
-    html += '<div class="pp-row2">' +
-      '<button type="button" class="pp-btn" style="justify-content:center;border-color:' + (inFrom ? 'rgba(167,139,250,0.75)' : 'rgba(167,139,250,0.35)') + ';background:' + (inFrom ? 'rgba(139,92,246,0.26)' : 'rgba(139,92,246,0.10)') + ';color:#ede9fe;" onclick="window.protoRegAction(\'from\')" title="Ctrl+Click or Long-Press any asset on screen to grab multiple">' + (inFrom ? '✓ In FROM Register' : '📥 + Add to FROM') + '</button>' +
-      '<button type="button" class="pp-btn" style="justify-content:center;border-color:' + (isTo ? 'rgba(52,211,153,0.78)' : 'rgba(52,211,153,0.35)') + ';background:' + (isTo ? 'rgba(16,185,129,0.24)' : 'rgba(16,185,129,0.10)') + ';color:#d1fae5;" onclick="window.protoRegAction(\'to\')" title="Set this container as the TO destination target">' + (isTo ? '✓ Is TO Target' : '🎯 Set as TO') + '</button>' +
-    '</div>';
+    var secStart = html.length;
     if (hasOwnText || hasChildText) {
-      html += '<div class="pp-field"><label class="pp-lbl">' + (hasOwnText ? 'Text Content' : 'Button / Pill Label Text') + '</label><textarea class="pp-ta" id="ppInpText" rows="2">' + esc(txtVal) + '</textarea></div>';
+      html += '<div class="pp-field"><label class="pp-lbl">Text</label><textarea class="pp-ta" id="ppInpText" rows="2">' + esc(txtVal) + '</textarea></div>';
     }
-    html += '<div class="pp-row2">' +
-      '<div class="pp-field"><label class="pp-lbl">Fill Color</label><div class="pp-color-row"><input type="color" class="pp-color-swatch" id="ppInpFillPicker" value="' + esc(layer.fillHex || '#141b29') + '" oninput="document.getElementById(\'ppInpFill\').value=this.value"/><input type="text" class="pp-inp" id="ppInpFill" value="' + esc(layer.fillHex || '') + '" placeholder="#hex or none"/></div></div>' +
-      '<div class="pp-field"><label class="pp-lbl">Border / Stroke</label><div class="pp-color-row"><input type="color" class="pp-color-swatch" id="ppInpStrokePicker" value="' + esc(layer.strokeHex || '#232f46') + '" oninput="document.getElementById(\'ppInpStroke\').value=this.value"/><input type="text" class="pp-inp" id="ppInpStroke" value="' + esc(layer.strokeHex || '') + '" placeholder="#hex or none"/></div></div>' +
-    '</div>';
     if (!layer.parentLayout) {
       html += '<div class="pp-row4">' +
         '<div class="pp-field"><label class="pp-lbl">X</label><input type="number" class="pp-inp" id="ppInpX" value="' + Math.round(layer.x || 0) + '"/></div>' +
         '<div class="pp-field"><label class="pp-lbl">Y</label><input type="number" class="pp-inp" id="ppInpY" value="' + Math.round(layer.y || 0) + '"/></div>' +
-        '<div class="pp-field"><label class="pp-lbl">W</label><input type="number" class="pp-inp" id="ppInpW" value="' + Math.round(layer.rw || 100) + '" min="4"/></div>' +
-        '<div class="pp-field"><label class="pp-lbl">H</label><input type="number" class="pp-inp" id="ppInpH" value="' + Math.round(layer.rh || 40) + '" min="4"/></div>' +
+        '<div class="pp-field"><label class="pp-lbl">Width</label><input type="number" class="pp-inp" id="ppInpW" value="' + Math.round(layer.rw || 100) + '" min="4"/></div>' +
+        '<div class="pp-field"><label class="pp-lbl">Height</label><input type="number" class="pp-inp" id="ppInpH" value="' + Math.round(layer.rh || 40) + '" min="4"/></div>' +
       '</div>';
     } else if (layer.type !== 'TEXT') {
       html += '<div class="pp-row2">' +
-        '<div class="pp-field"><label class="pp-lbl">Width (px)</label><input type="number" class="pp-inp" id="ppInpW" value="' + Math.round(layer.rw || 100) + '" min="4"/></div>' +
-        '<div class="pp-field"><label class="pp-lbl">Height (px)</label><input type="number" class="pp-inp" id="ppInpH" value="' + Math.round(layer.rh || 40) + '" min="4"/></div>' +
+        '<div class="pp-field"><label class="pp-lbl">Width</label><input type="number" class="pp-inp" id="ppInpW" value="' + Math.round(layer.rw || 100) + '" min="4"/></div>' +
+        '<div class="pp-field"><label class="pp-lbl">Height</label><input type="number" class="pp-inp" id="ppInpH" value="' + Math.round(layer.rh || 40) + '" min="4"/></div>' +
       '</div>';
     }
-    html += '<div class="pp-row2">' +
+    var cs = html.slice(secStart); html = html.slice(0, secStart);
+    var designTop = cs ? '<div class="pp-sub-lbl">' + ((hasOwnText || hasChildText) ? 'Text &amp; size' : 'Size &amp; position') + '</div>' + cs + '<div class="pp-sub-lbl">Look</div>' : '';
+    var footer = '<div class="pp-ins-foot"><button type="button" class="pp-apply-btn" style="width:100%;" id="ppBtnApply" onclick="window.applyProtoLayerEdits()">Save changes</button>';
+    footer += '<div class="pp-act-strip pp-act-2">' +
+      '<button type="button" class="pp-act-btn dup"' + dis + ' onclick="window.protoDuplicateSelected()" title="Make a copy (Ctrl/Cmd+D)">Duplicate</button>' +
+      (layer.parentLayout
+        ? '<button type="button" class="pp-act-btn"' + dis + ' onclick="window.protoReorderSelected(-1)" title="Move earlier in its row/column">↑ Earlier</button>' +
+          '<button type="button" class="pp-act-btn"' + dis + ' onclick="window.protoReorderSelected(1)" title="Move later in its row/column">↓ Later</button>'
+        : '') +
+      '<button type="button" class="pp-act-btn del"' + dis + ' onclick="window.protoDeleteSelected()" title="Delete (Delete key)">🗑 Delete</button>' +
+    '</div></div>';
+    html += sec('Ask AI', 'wireframe only', '<div class="pp-ask-inline" style="display:flex;flex-direction:column;gap:6px;margin:2px 0 4px;">' +
+      '<div class="pp-ai-ref" title="The AI gets this layer, its screen, size, text and click action with your message">✦ About: <b>' + esc(String(layer.name).split(' · Unreviewed')[0].slice(0, 40)) + '</b> <span>' + esc(layer.type) + ' #' + layer.id + ' · ' + Math.round(layer.rw || 0) + '×' + Math.round(layer.rh || 0) + '</span></div>' +
+      '<textarea id="ppAskInlineInput" rows="2" placeholder="Ask the AI to change this (e.g. make it teal and 20% taller)…" style="width:100%;box-sizing:border-box;resize:vertical;min-height:52px;padding:8px 10px;border-radius:8px;border:1px solid rgba(167,139,250,.45);background:#0d0f15;color:#e2e8f0;font:12px Inter,sans-serif;" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();window.protoAskAiInline();}event.stopPropagation();"></textarea>' +
+      '<button type="button" class="pp-btn pp-ask-ai-btn" onclick="window.protoAskAiInline()" title="Send to the AI for this app. It edits the wireframe only; app code is not touched.">✦ Ask AI · wireframe only</button></div>', true);
+
+    // Style: colours, corners, opacity, hide
+    html += sec('Design', (hasOwnText || hasChildText) ? 'text, size, colour' : 'size, colour, corners', designTop + '<div class="pp-row2">' +
+      '<div class="pp-field"><label class="pp-lbl">Fill</label><div class="pp-color-row"><input type="color" class="pp-color-swatch" id="ppInpFillPicker" value="' + esc(layer.fillHex || '#141b29') + '" oninput="document.getElementById(\'ppInpFill\').value=this.value"><input type="text" class="pp-inp" id="ppInpFill" value="' + esc(layer.fillHex || '') + '" placeholder="none"></div></div>' +
+      '<div class="pp-field"><label class="pp-lbl">Border</label><div class="pp-color-row"><input type="color" class="pp-color-swatch" id="ppInpStrokePicker" value="' + esc(layer.strokeHex || '#232f46') + '" oninput="document.getElementById(\'ppInpStroke\').value=this.value"><input type="text" class="pp-inp" id="ppInpStroke" value="' + esc(layer.strokeHex || '') + '" placeholder="none"></div></div>' +
+      '</div><div class="pp-row2">' +
       (layer.type === 'TEXT'
-        ? '<div class="pp-field"><label class="pp-lbl">Font Size (px)</label><input type="number" class="pp-inp" id="ppInpFontSize" value="' + (layer.fontSize || 14) + '" min="6" max="120"/></div>'
-        : '<div class="pp-field"><label class="pp-lbl">Corner Radius</label><input type="number" class="pp-inp" id="ppInpRadius" value="' + (layer.cornerRadius || 0) + '" min="0" max="999"/></div>'
-      ) +
+        ? '<div class="pp-field"><label class="pp-lbl">Font size</label><input type="number" class="pp-inp" id="ppInpFontSize" value="' + (layer.fontSize || 14) + '" min="6" max="120"/></div>'
+        : '<div class="pp-field"><label class="pp-lbl">Corner radius</label><input type="number" class="pp-inp" id="ppInpRadius" value="' + (layer.cornerRadius || 0) + '" min="0" max="999"/></div>') +
       '<div class="pp-field"><label class="pp-lbl">Opacity (0–1)</label><input type="number" step="0.05" min="0.05" max="1" class="pp-inp" id="ppInpOpacity" value="' + (layer.opacity != null ? layer.opacity : 1) + '"/></div>' +
-    '</div>';
-    html += '<div class="pp-field"><label class="pp-lbl">Prototype Click Action (Figma Flow)</label>' +
-      '<select class="pp-inp" id="ppInpActionType">' +
-        '<option value="none"' + (layer.actionType === 'none' ? ' selected' : '') + '>None (No Click Action)</option>' +
-        '<option value="navigate"' + (layer.actionType === 'navigate' ? ' selected' : '') + '>→ Navigate to Screen</option>' +
-        '<option value="openOverlay"' + (layer.actionType === 'openOverlay' ? ' selected' : '') + '>⧉ Open Modal / Overlay</option>' +
-        '<option value="back"' + (layer.actionType === 'back' ? ' selected' : '') + '>← Navigate Back</option>' +
-        '<option value="closeOverlay"' + (layer.actionType === 'closeOverlay' ? ' selected' : '') + '>✕ Close Active Overlay</option>' +
-      '</select>' +
-      '<select class="pp-inp" id="ppInpDestId" style="margin-top:5px;">' + destOpts + '</select>' +
-    '</div>';
-    html += '<div style="display:flex;gap:8px;">' +
-      '<button type="button" class="pp-apply-btn" style="flex:1;" id="ppBtnApply" onclick="window.applyProtoLayerEdits()">✓ Apply &amp; Save Live</button>' +
-      '<button type="button" class="pp-btn" style="height:36px;justify-content:center;" onclick="window.hideSelectedProtoLayer()" title="Hide Selected Layer">👁 Hide</button>' +
-    '</div>';
-    html += renderBlockPaletteHtml(layer);
-    html += '<div class="pp-gem-split-box">' +
-      '<div class="pp-lbl" style="color:#c4b5fd;display:flex;align-items:center;justify-content:space-between;"><span>✦ Edit w/ Gemini</span><span style="font-weight:500;color:#94a3b8;text-transform:none;">Choose branch</span></div>' +
-      '<div class="pp-row2">' +
-        '<button type="button" class="pp-gem-wire-btn" onclick="window.protoAskGemini(\'wireframe\')" title="Only edit .figcraft wireframe layers &amp; links via MCP (0 code edits)">✦ Wireframe Only</button>' +
-        '<button type="button" class="pp-gem-app-btn" onclick="window.protoAskGemini(\'app\')" title="Implement UI change in real app sourceFiles + sync .figcraft">⚡ Apply to App</button>' +
-      '</div>' +
-    '</div>';
-    body.innerHTML = html;
+      '</div><button type="button" class="pp-btn" style="height:32px;justify-content:center;width:100%;" onclick="window.hideSelectedProtoLayer()" title="Hide this layer">👁 Hide this layer</button>', true);
+
+    // Layout: auto layout for frames (direction, spacing, padding, align / justify)
+    if (layer.type === 'FRAME' || layer.type === 'COMPONENT') {
+      var LY = layer.lay || {}, mode = layer.layout || 'none';
+      var pad = Array.isArray(LY.padding) ? LY.padding[0] : (LY.padding || 0);
+      function seg(name, cur, opts) {
+        return '<div class="pp-seg-row">' + opts.map(function (o) {
+          return '<button type="button" class="pp-lyb' + (String(cur) === o[0] ? ' on' : '') + '" title="' + o[2] + '" onclick="window.protoSetLayout({' + name + ':\'' + o[0] + '\'})">' + o[1] + '</button>';
+        }).join('') + '</div>';
+      }
+      var on = mode === 'vertical' || mode === 'horizontal';
+      var lh = '<div class="pp-sub-lbl">Direction</div>' + seg('layout', on ? mode : 'none', [['none', 'Free', 'No auto layout: place items by hand'], ['vertical', '↓ Column', 'Stack items top to bottom'], ['horizontal', '→ Row', 'Line items up left to right']]);
+      if (on) {
+        lh += '<div class="pp-sub-lbl">Justify content <span style="text-transform:none;letter-spacing:0;color:#475569">(along the ' + (mode === 'vertical' ? 'column' : 'row') + ')</span></div>' +
+          seg('mainAlign', LY.mainAlign || 'start', [['start', 'Start', 'Pack at the start'], ['center', 'Center', 'Pack in the middle'], ['end', 'End', 'Pack at the end'], ['spaceBetween', 'Space between', 'Spread out evenly']]) +
+          '<div class="pp-sub-lbl">Align items <span style="text-transform:none;letter-spacing:0;color:#475569">(across)</span></div>' +
+          seg('crossAlign', LY.crossAlign || 'start', [['start', mode === 'vertical' ? 'Left' : 'Top', 'Align to the start'], ['center', 'Center', 'Centre them'], ['end', mode === 'vertical' ? 'Right' : 'Bottom', 'Align to the end'], ['stretch', 'Stretch', 'Fill the width/height']]) +
+          '<div class="pp-row2"><div class="pp-field"><label class="pp-lbl">Gap between items</label><input type="number" class="pp-inp" min="0" value="' + Math.round(LY.gap || 0) + '" onchange="window.protoSetLayout({gap:Number(this.value)})"/></div>' +
+          '<div class="pp-field"><label class="pp-lbl">Padding</label><input type="number" class="pp-inp" min="0" value="' + Math.round(pad || 0) + '" onchange="window.protoSetLayout({padding:Number(this.value)})"/></div></div>';
+      }
+      lh += '<div class="pp-sub-lbl">Organise</div><div class="pp-seg-row">' +
+        '<button type="button" class="pp-lyb" onclick="window.protoStructure(\'layout.suggest\',[' + layer.id + '])" title="Split the contents into boxes by rows/columns (e.g. a header box and a buttons box), each with auto layout">✦ Auto-organise contents</button>' +
+        '<button type="button" class="pp-lyb" onclick="window.protoStructure(\'object.ungroup\',[' + layer.id + '])" title="Remove this box and keep its contents">Unwrap</button></div>';
+      html += sec('Layout', on ? (mode === 'vertical' ? 'column' : 'row') + ' · gap ' + Math.round(LY.gap || 0) : 'free', lh, on);
+    }
+
+    // Click action: what happens when this is clicked in Play, plus the asset register
+    html += sec('Click action', layer.actionType && layer.actionType !== 'none' ? 'set' : 'none',
+      '<div class="pp-field"><label class="pp-lbl">When clicked in Play</label>' +
+        '<select class="pp-inp" id="ppInpActionType">' +
+          '<option value="none"' + (layer.actionType === 'none' ? ' selected' : '') + '>Nothing</option>' +
+          '<option value="navigate"' + (layer.actionType === 'navigate' ? ' selected' : '') + '>Go to a screen</option>' +
+          '<option value="openOverlay"' + (layer.actionType === 'openOverlay' ? ' selected' : '') + '>Open a modal</option>' +
+          '<option value="back"' + (layer.actionType === 'back' ? ' selected' : '') + '>Go back</option>' +
+          '<option value="closeOverlay"' + (layer.actionType === 'closeOverlay' ? ' selected' : '') + '>Close the modal</option>' +
+        '</select>' +
+        '<select class="pp-inp" id="ppInpDestId" style="margin-top:5px;">' + destOpts + '</select></div>' +
+      '<div class="pp-sel-tip">Press Save changes to keep it.</div>' +
+      '<div class="pp-lbl" style="margin-top:8px;">Asset register (link assets across screens)</div><div class="pp-row2">' +
+        '<button type="button" class="pp-btn" style="justify-content:center;' + (inFrom ? 'border-color:rgba(167,139,250,.75);background:rgba(139,92,246,.26);' : '') + '" onclick="window.protoRegAction(\'from\')" title="Add this asset to the FROM list">' + (inFrom ? '✓ In FROM' : '+ Add to FROM') + '</button>' +
+        '<button type="button" class="pp-btn" style="justify-content:center;' + (isTo ? 'border-color:rgba(52,211,153,.78);background:rgba(16,185,129,.24);' : '') + '" onclick="window.protoRegAction(\'to\')" title="Use this asset as the TO target">' + (isTo ? '✓ TO' : 'Set as TO') + '</button>' +
+      '</div>', false);
+
+    html += sec('Add a component', 'button, text, card…', renderBlockPaletteHtml(layer), false);
+    html += sec('Send to app', 'commit', '<button type="button" class="pp-gem-app-btn" style="width:100%" onclick="window.protoOpenCommit()" title="Review changed screens and commit them to the app">⇪ Review &amp; commit changed screens</button><div class="pp-row2" style="display:none">' +
+      '<button type="button" class="pp-gem-wire-btn" onclick="window.protoAskGemini(\'wireframe\')" title="Change only the wireframe">✦ Wireframe only</button>' +
+      '<button type="button" class="pp-gem-app-btn" onclick="window.protoAskGemini(\'app\')" title="Change the real app code and the wireframe">⚡ Apply to app</button></div>', false);
+    body.innerHTML = html + footer;
   }
+
+  window.protoStructure = async function (cmd, ids) {
+    if (cmd === 'clear') { protoState.multiSel = null; renderLayerTree(protoState.selectedLayer); return; }
+    ids = (ids || []).slice(); if (!ids.length) return;
+    var name = '';
+    if (cmd === 'object.frameSelection') { name = prompt('Name the new box', 'Box') || ''; if (name === '' && !confirm('Create it without a name?')) return; }
+    try {
+      var r = await fetch('/api/proto/mutate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appId: CUR_APP, studioPort: CUR_PORT, op: 'structure', command: cmd, ids: ids, name: name }) });
+      var j = await r.json();
+      if (!j.ok) { showBezelFeedback(j.error || 'Could not do that'); return; }
+      protoState.multiSel = null; protoState.stateBust = Date.now();
+      await refreshBundleFromServer();
+      await loadFrameIntoPlayer(protoState.activeFrameId, false);
+      var nid = j.result && (j.result.id || (j.result.ids && j.result.ids[0]));
+      if (nid && typeof window.protoPickLayerById === 'function') window.protoPickLayerById(Number(nid));
+      showBezelFeedback({ 'object.frameSelection': '▣ Put in a box', 'object.group': 'Grouped', 'object.ungroup': 'Unwrapped', 'layout.suggest': '✦ Organised' }[cmd] || 'Done');
+    } catch (e) { showBezelFeedback('Could not do that'); }
+  };
+
+  // ---- Commit to app: every changed screen is reviewed like a commit, then the AI updates the app code ----
+  (function () {
+    function esc2(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    var last = null;
+    function api(path, body) {
+      return fetch(path + (body ? '' : '?appId=' + encodeURIComponent(CUR_APP)), body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ appId: CUR_APP }, body)) } : { cache: 'no-store' }).then(function (r) { return r.json(); });
+    }
+    function badge(n) { var b = document.getElementById('ppCommitCount'); if (b) b.textContent = n ? '(' + n + ')' : ''; }
+    window.protoRefreshCommitCount = function () { api('/api/sync/changes').then(function (j) { if (j && j.ok) { last = j; badge(j.screens.length); } }).catch(function () {}); };
+    function promptFor(sc) {
+      return 'COMMIT WIREFRAME → APP CODE for screen "' + sc.screen + '"' + (sc.source ? ' (code: ' + sc.source + ')' : '') + '.\n' +
+        'The wireframe is already final — do NOT change the wireframe. Update the app source so this screen matches it exactly, then reply with the files you changed.\n' +
+        'Changes in the wireframe since the last commit:\n' + sc.changes.map(function (c) { return '- ' + c.kind + ': ' + c.name + ' — ' + c.detail; }).join('\n') +
+        '\nIf a new control has no behaviour defined (e.g. a new menu row), add it with a clear TODO and tell me.';
+    }
+    // Before approving: confirm the AI really changed the app code (new texts present in source + code changed since sending)
+    function verifyThen(screen, btn, go) {
+      api('/api/sync/verify', { screen: screen }).then(function (v) {
+        var r = (v && v.result) || {};
+        if (v.ok && r.ok) {
+          var f = (r.found || []).map(function (x) { return '✓ "' + x.text + '" in ' + (x.files || []).join(', '); }).join('\n');
+          if (confirm('✓ Code verified for "' + screen + '".\n' + (f ? '\n' + f + '\n' : '') + (r.codeChanged ? '\nThe app code changed since it was sent to the AI.' : '') + '\n\nApprove & commit?')) go(false);
+          else { btn.disabled = false; btn.textContent = '✓ 2. Approve & commit'; }
+          return;
+        }
+        var why = (r.reasons || [v.error || 'Could not verify']).join('\n• ');
+        if (confirm('✕ The AI has NOT implemented "' + screen + '" yet:\n\n• ' + why + '\n\nUse "⚡ 1. Apply to app code" first.\n\nApprove anyway? (Not recommended)')) go(true);
+        else { btn.disabled = false; btn.textContent = '✓ 2. Approve & commit'; }
+      }).catch(function () { btn.disabled = false; btn.textContent = '✓ 2. Approve & commit'; alert('Could not verify the code.'); });
+    }
+    function sendToAi(sc) {
+      if (typeof window.setGemBranchMode === 'function') window.setGemBranchMode('app', false);
+      if (typeof window.openGeminiWithContext === 'function') window.openGeminiWithContext(false);
+      setTimeout(function () {
+        var gi = document.getElementById('gemInput');
+        if (!gi || typeof window.sendGeminiPrompt !== 'function') { alert('The AI panel is not available.'); return; }
+        gi.value = promptFor(sc); gi.dispatchEvent(new Event('input', { bubbles: true }));
+        window.sendGeminiPrompt();
+      }, 250);
+    }
+    function render(m, j) {
+      var body = m.querySelector('.cm-body');
+      if (!j || !j.ok) { body.innerHTML = '<div class="cm-empty">' + esc2((j && j.error) || 'Could not read changes') + '</div>'; return; }
+      badge(j.screens.length);
+      if (!j.screens.length) { body.innerHTML = '<div class="cm-empty">✓ Everything is committed. No screen differs from the app.</div>'; return; }
+      var total = j.screens.reduce(function (a, sc) { return a + sc.changes.length; }, 0);
+      body.innerHTML = '<div class="cm-all"><span><b>' + j.screens.length + '</b> screen' + (j.screens.length === 1 ? '' : 's') + ' · <b>' + total + '</b> changes</span>' +
+        '<button data-all="apply" class="cm-apply">⚡ Apply all to app code</button><button data-all="accept" class="cm-ok">✓ Approve &amp; commit all</button></div>' + j.screens.map(function (sc, i) {
+        return '<div class="cm-scr" data-i="' + i + '"><div class="cm-hd"><b>' + esc2(sc.screen) + '</b><span>' + sc.changes.length + ' change' + (sc.changes.length === 1 ? '' : 's') + '</span>' +
+          '<button class="cm-view" data-act="view" title="Show this screen">View</button></div>' +
+          '<ul>' + sc.changes.slice(0, 40).map(function (c) { return '<li class="k-' + c.kind + '"><i>' + c.kind + '</i> ' + esc2(c.name) + ' <span>' + esc2(c.detail) + '</span></li>'; }).join('') + (sc.changes.length > 40 ? '<li>… ' + (sc.changes.length - 40) + ' more</li>' : '') + '</ul>' +
+          '<div class="cm-acts"><button data-act="apply" class="cm-apply" title="The AI updates the app code to match this screen">⚡ 1. Apply to app code</button>' +
+          '<button data-act="accept" class="cm-ok" title="The code now matches: mark this screen committed">✓ 2. Approve &amp; commit</button></div></div>';
+      }).join('');
+      body.querySelectorAll('.cm-all button').forEach(function (b) {
+        b.onclick = function () {
+          if (b.getAttribute('data-all') === 'apply') {
+            b.textContent = '⏳ Sent to AI — check its reply';
+            j.screens.forEach(function (x) { api('/api/sync/mark-applied', { screen: x.screen }).catch(function () {}); });
+            sendToAi({ screen: j.screens.map(function (x) { return x.screen; }).join('", "'), source: '', changes: [].concat.apply([], j.screens.map(function (x) { return x.changes.map(function (c) { return { kind: c.kind, name: '[' + x.screen + '] ' + c.name, detail: c.detail }; }); })) });
+            return;
+          }
+          b.disabled = true; b.textContent = 'Checking the code…';
+          Promise.all(j.screens.map(function (x) { return api('/api/sync/verify', { screen: x.screen }); })).then(function (vs) {
+            var bad = vs.filter(function (v) { return !(v.ok && v.result && v.result.ok); });
+            if (bad.length) {
+              var msg = bad.map(function (v) { var r = v.result || {}; return '• ' + (r.screen || '?') + ': ' + ((r.reasons || [v.error]).join(' ')); }).join('\n');
+              if (!confirm('The AI has NOT implemented everything yet:\n\n' + msg + '\n\nApprove anyway? (Not recommended — the app will not match.)')) { b.disabled = false; b.textContent = '✓ Approve & commit all'; return; }
+            } else if (!confirm('✓ Code verified for all ' + j.screens.length + ' screens. Approve and commit them?')) { b.disabled = false; b.textContent = '✓ Approve & commit all'; return; }
+            b.textContent = 'Committing…';
+            var force = bad.length > 0;
+          j.screens.reduce(function (p, x) { return p.then(function () { return api('/api/sync/accept', { screen: x.screen, force: force }); }); }, Promise.resolve())
+            .then(function () { return api('/api/sync/changes'); }).then(function (j2) { render(m, j2); })
+            .catch(function () { alert('Some screens could not be committed'); api('/api/sync/changes').then(function (j2) { render(m, j2); }); });
+          });
+        };
+      });
+      body.querySelectorAll('.cm-scr button').forEach(function (b) {
+        b.onclick = function () {
+          var sc = j.screens[Number(b.closest('.cm-scr').getAttribute('data-i'))], act = b.getAttribute('data-act');
+          if (act === 'view') { if (sc.frameId) { m.remove(); window.protoJumpToFrame(Number(sc.frameId)); } return; }
+          if (act === 'apply') { b.textContent = '⏳ Sent to AI — check its reply'; api('/api/sync/mark-applied', { screen: sc.screen }).catch(function () {}); sendToAi(sc); return; }
+          if (act === 'accept') {
+            b.disabled = true; b.textContent = 'Checking the code…';
+            verifyThen(sc.screen, b, function (force) {
+            b.textContent = 'Committing…';
+            api('/api/sync/accept', { screen: sc.screen, force: force }).then(function (r) {
+              if (!r.ok) { alert(r.error || 'Could not commit'); b.disabled = false; b.textContent = '✓ 2. Approve & commit'; return; }
+              api('/api/sync/changes').then(function (j2) { render(m, j2); });
+            });
+            });
+          }
+        };
+      });
+    }
+    window.protoOpenCommit = function () {
+      var old = document.getElementById('ppCommitModal'); if (old) old.remove();
+      var m = document.createElement('div'); m.id = 'ppCommitModal';
+      m.innerHTML = '<div class="cm-card"><div class="cm-top"><div><div class="cm-t">⇪ Commit to app</div><div class="cm-s">Each screen you changed since its last commit. Apply it to the code, check, then approve.</div></div><button class="cm-x" title="Close">✕</button></div>' +
+        '<div class="cm-tabs"><button data-tab="screens" class="on">1 · Changed screens</button><button data-tab="git">2 · Commit code (git)</button><button data-tab="rel">3 · 🚀 Release</button></div>' +
+        '<div class="cm-body"><div class="cm-empty">Comparing screens…</div></div><div class="cm-git" style="display:none"></div><div class="cm-git cm-rel" style="display:none"></div></div>';
+      var ovH = document.getElementById('protoPlayOverlay');
+      ((ovH && ovH.classList.contains('open')) ? ovH : document.body).appendChild(m);   // Play closed: the overlay is hidden, use the page
+      m.querySelector('.cm-x').onclick = function () { m.remove(); };
+      m.addEventListener('click', function (e) { if (e.target === m) m.remove(); });
+      api('/api/sync/changes').then(function (j) { last = j; render(m, j); }).catch(function () { render(m, null); });
+      m.querySelectorAll('.cm-tabs button').forEach(function (t) {
+        t.onclick = function () {
+          m.querySelectorAll('.cm-tabs button').forEach(function (x) { x.classList.toggle('on', x === t); });
+          var tab = t.getAttribute('data-tab');
+          m.querySelector('.cm-body').style.display = tab === 'screens' ? '' : 'none';
+          m.querySelector('.cm-git:not(.cm-rel)').style.display = tab === 'git' ? '' : 'none';
+          m.querySelector('.cm-rel').style.display = tab === 'rel' ? '' : 'none';
+          if (tab === 'git') renderGit(m);
+          if (tab === 'rel') renderRel(m);
+        };
+      });
+    };
+    function renderRel(m) {
+      var box = m.querySelector('.cm-rel');
+      clearTimeout(renderRel._t);
+      api('/api/sync/release').then(function (j) {
+        if (!j.ok) { box.innerHTML = '<div class="cm-empty">' + esc2(j.error) + '</div>'; return; }
+        var st = j.status || {};
+        var stHtml = '';
+        if (st.state === 'building') stHtml = '<div class="cm-push"><div><b>⏳ Building ' + esc2(st.versionName) + ' (' + st.versionCode + ')…</b><br><span style="color:#94a3b8">Usually a few minutes. You can close this window.</span></div></div>';
+        else if (st.state === 'done') stHtml = '<div class="cm-push" style="border-color:rgba(45,212,191,.4);background:rgba(20,184,166,.08)"><div><b>✓ Released ' + esc2(st.versionName) + ' (' + st.versionCode + ')</b> — ' + esc2(st.notes || '') + '<br><span style="color:#94a3b8">In the app: ☰ Actions → ⬇ Update.</span></div>' + (st.portalUrl ? '<a class="cm-pushbtn" style="display:inline-flex;align-items:center;text-decoration:none" target="_blank" href="' + esc2(st.portalUrl) + '">Download page</a>' : '') + '</div>';
+        else if (st.state === 'failed') stHtml = '<div class="cm-push" style="border-color:rgba(248,113,113,.45);background:rgba(127,29,29,.15)"><div><b>✕ Build ' + esc2(st.versionName) + ' failed</b><pre class="cm-diff" style="max-height:140px;margin-top:6px">' + esc2(st.error || st.tail || '') + '</pre></div></div>';
+        if (!j.canRelease) { box.innerHTML = '<div class="cm-empty">Releases are not set up for this app yet.</div>'; return; }
+        var busy = st.state === 'building';
+        box.innerHTML = stHtml +
+          '<div class="cm-gh">Current version <b>' + esc2(j.versionName) + '</b> (code ' + j.versionCode + ')</div>' +
+          '<div class="cm-seg"><label><input type="radio" name="cmPart" value="patch" checked> Patch (bug fix / small change)</label><label><input type="radio" name="cmPart" value="minor"> Minor (new feature)</label><label><input type="radio" name="cmPart" value="major"> Major</label></div>' +
+          '<textarea class="cm-msg" rows="2" placeholder="Release notes, e.g. SHIRT action in header dropdown"></textarea>' +
+          '<div class="cm-acts"><button class="cm-ok cm-relbtn"' + (busy ? ' disabled' : '') + '>🚀 Release: bump version → commit → push → build</button></div>';
+        var screens = (last && last.screens) || [];
+        if (screens.length) box.querySelector('.cm-msg').value = screens.map(function (x) { return x.screen; }).join(', ') + ' updates';
+        box.querySelector('.cm-relbtn').onclick = function () {
+          var part = (box.querySelector('input[name=cmPart]:checked') || {}).value || 'patch';
+          var notes = box.querySelector('.cm-msg').value.trim();
+          if (!notes) { alert('Write short release notes.'); return; }
+          if (!confirm('Release a new ' + part + ' version?\nThis bumps the version, commits and pushes it, then builds and publishes the APK.')) return;
+          this.disabled = true; this.textContent = 'Starting…';
+          api('/api/sync/release-start', { notes: notes, part: part }).then(function (r) {
+            if (!r.ok) { alert(r.error || 'Could not start the release'); }
+            renderRel(m);
+          });
+        };
+        if (busy) renderRel._t = setTimeout(function () { if (document.body.contains(box)) renderRel(m); }, 5000);
+      });
+    }
+    function renderGit(m) {
+      var box = m.querySelector('.cm-git');
+      box.innerHTML = '<div class="cm-empty">Reading the app repo…</div>';
+      api('/api/sync/git').then(function (j) {
+        if (!j.ok) { box.innerHTML = '<div class="cm-empty">' + esc2(j.error) + '</div>'; return; }
+        if (!j.isRepo) { box.innerHTML = '<div class="cm-empty">This app folder is not a git repository.</div>'; return; }
+        var pushHtml = j.ahead > 0
+          ? '<div class="cm-push"><div><b>↑ ' + j.ahead + ' commit' + (j.ahead === 1 ? '' : 's') + ' not pushed</b> to ' + esc2(j.upstream) + '<ul>' + (j.unpushed || []).map(function (l) { return '<li>' + esc2(l) + '</li>'; }).join('') + '</ul></div><button class="cm-pushbtn">↑ Push to ' + esc2(j.upstream || j.remote) + '</button></div>'
+          : (j.upstream ? '<div class="cm-gh">✓ In sync with ' + esc2(j.upstream) + '</div>' : (j.remote ? '<div class="cm-push"><div><b>Branch not on ' + esc2(j.remote) + ' yet</b></div><button class="cm-pushbtn">↑ Push ' + esc2(j.branch) + ' to ' + esc2(j.remote) + '</button></div>' : ''));
+        function wirePush() {
+          var pb = box.querySelector('.cm-pushbtn'); if (!pb) return;
+          pb.onclick = function () {
+            if (!confirm('Push ' + j.branch + ' to ' + (j.upstream || j.remote) + '?')) return;
+            pb.disabled = true; pb.textContent = 'Pushing…';
+            api('/api/sync/git-push', {}).then(function (r) {
+              if (!r.ok) { alert(r.error || 'Push failed'); pb.disabled = false; pb.textContent = '↑ Push'; return; }
+              showBezelFeedback('↑ Pushed ' + r.pushed); renderGit(m);
+            });
+          };
+        }
+        if (!j.files.length) { box.innerHTML = '<div class="cm-empty">✓ Nothing to commit. Branch <b>' + esc2(j.branch) + '</b> · last: ' + esc2(j.last) + '</div>' + pushHtml; wirePush(); return; }
+        box.innerHTML = '<div class="cm-gh">Branch <b>' + esc2(j.branch) + '</b> · last commit: ' + esc2(j.last) + '</div>' + pushHtml +
+          '<div class="cm-files">' + j.files.map(function (f, i) {
+            return '<label class="cm-f' + (f.secret ? ' sec' : '') + '"><input type="checkbox" data-p="' + esc2(f.path) + '"' + (f.secret ? ' disabled' : ' checked') + '>' +
+              '<i>' + esc2(f.status) + '</i><span class="p">' + esc2(f.path) + '</span><span class="n">' + esc2(f.lines || '') + (f.secret ? ' · looks secret, skipped' : '') + '</span>' +
+              '<button type="button" data-diff="' + esc2(f.path) + '">Diff</button></label>';
+          }).join('') + '</div><pre class="cm-diff" style="display:none"></pre>' +
+          '<textarea class="cm-msg" rows="2" placeholder="Commit message, e.g. Add SHIRT action to header dropdown"></textarea>' +
+          '<div class="cm-acts"><button class="cm-ok cm-do">✓ Commit selected files</button></div>';
+        wirePush();
+        var screens = (last && last.screens) || [];
+        if (screens.length) box.querySelector('.cm-msg').value = 'Wireframe commit: ' + screens.map(function (x) { return x.screen; }).join(', ');
+        box.querySelectorAll('[data-diff]').forEach(function (b) {
+          b.onclick = function (e) {
+            e.preventDefault();
+            var pre = box.querySelector('.cm-diff'); pre.style.display = ''; pre.textContent = 'Loading…';
+            fetch('/api/sync/git-diff?appId=' + encodeURIComponent(CUR_APP) + '&path=' + encodeURIComponent(b.getAttribute('data-diff')), { cache: 'no-store' })
+              .then(function (r) { return r.json(); }).then(function (d) {
+                pre.innerHTML = esc2(d.diff || d.error || '(no diff)').split('\n').map(function (l) {
+                  return '<span class="' + (l[0] === '+' ? 'a' : (l[0] === '-' ? 'd' : (l.slice(0, 2) === '@@' ? 'h' : ''))) + '">' + l + '</span>';
+                }).join('\n');
+              });
+          };
+        });
+        box.querySelector('.cm-do').onclick = function () {
+          var paths = Array.prototype.map.call(box.querySelectorAll('.cm-files input:checked'), function (x) { return x.getAttribute('data-p'); });
+          var msg = box.querySelector('.cm-msg').value.trim();
+          if (!paths.length) { alert('Pick at least one file.'); return; }
+          if (!msg) { alert('Write a commit message.'); return; }
+          if (!confirm('Commit ' + paths.length + ' file' + (paths.length === 1 ? '' : 's') + ' to ' + j.branch + '?\n\n' + msg)) return;
+          var b = this; b.disabled = true; b.textContent = 'Committing…';
+          api('/api/sync/git-commit', { message: msg, paths: paths }).then(function (r) {
+            if (!r.ok) { alert(r.error || 'Commit failed'); b.disabled = false; b.textContent = '✓ Commit selected files'; return; }
+            showBezelFeedback('✓ Committed ' + r.commit);
+            renderGit(m);
+          });
+        };
+      });
+    }
+    if (!document.getElementById('ppCommitCss')) {
+      var c = document.createElement('style'); c.id = 'ppCommitCss';
+      c.textContent = '#ppCommitModal{position:fixed;inset:0;z-index:2147482000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font:13px Inter,sans-serif;color:#e2e8f0}' +
+        '#ppCommitModal .cm-card{width:min(760px,92vw);max-height:84vh;display:flex;flex-direction:column;background:#11141d;border:1px solid rgba(255,255,255,.1);border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.6)}' +
+        '#ppCommitModal .cm-top{display:flex;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid rgba(255,255,255,.07)}' +
+        '#ppCommitModal .cm-t{font:700 16px Inter,sans-serif}#ppCommitModal .cm-s{color:#94a3b8;font-size:12px;margin-top:3px}' +
+        '#ppCommitModal .cm-x{background:none;border:1px solid rgba(255,255,255,.12);color:#cbd5e1;border-radius:8px;width:32px;height:32px;cursor:pointer}' +
+        '#ppCommitModal .cm-body{overflow:auto;padding:14px 18px;display:flex;flex-direction:column;gap:12px}' +
+        '#ppCommitModal .cm-empty{padding:24px;text-align:center;color:#94a3b8}' +
+        '#ppCommitModal .cm-scr{border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0b0d13;padding:12px}' +
+        '#ppCommitModal .cm-hd{display:flex;align-items:center;gap:10px}#ppCommitModal .cm-hd b{font-size:14px}#ppCommitModal .cm-hd span{color:#64748b;font-size:12px;margin-right:auto}' +
+        '#ppCommitModal .cm-view{background:none;border:1px solid rgba(125,211,252,.4);color:#7dd3fc;border-radius:7px;height:26px;padding:0 10px;cursor:pointer}' +
+        '#ppCommitModal ul{margin:8px 0 10px;padding:0;list-style:none;max-height:180px;overflow:auto;font-size:12px}' +
+        '#ppCommitModal li{padding:3px 0;color:#cbd5e1}#ppCommitModal li span{color:#64748b}#ppCommitModal li i{font-style:normal;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;padding:1px 6px;border-radius:5px;margin-right:4px}' +
+        '#ppCommitModal .k-added i{background:rgba(34,197,94,.15);color:#86efac}#ppCommitModal .k-removed i{background:rgba(239,68,68,.15);color:#fca5a5}#ppCommitModal .k-changed i{background:rgba(250,204,21,.13);color:#fde68a}' +
+        '#ppCommitModal .cm-acts{display:flex;gap:8px}#ppCommitModal .cm-acts button{flex:1;height:34px;border-radius:8px;font:600 12px Inter,sans-serif;cursor:pointer}' +
+        '#ppCommitModal .cm-tabs{display:flex;gap:6px;padding:10px 18px 0}#ppCommitModal .cm-tabs button{height:30px;padding:0 12px;border-radius:8px 8px 0 0;border:1px solid rgba(255,255,255,.08);border-bottom:0;background:#0b0d13;color:#94a3b8;font:600 12px Inter,sans-serif;cursor:pointer}#ppCommitModal .cm-tabs button.on{background:#1a1f2b;color:#f1f5f9}' +
+        '#ppCommitModal .cm-git{overflow:auto;padding:14px 18px;display:flex;flex-direction:column;gap:10px;border-top:1px solid rgba(255,255,255,.07)}' +
+        '#ppCommitModal .cm-seg{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:#cbd5e1}#ppCommitModal .cm-seg input{margin-right:5px;accent-color:#2dd4bf}' +
+        '#ppCommitModal .cm-push{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;background:rgba(56,189,248,.07);border:1px solid rgba(56,189,248,.3);font-size:12.5px}#ppCommitModal .cm-push>div{margin-right:auto}#ppCommitModal .cm-push ul{margin:4px 0 0;padding-left:16px;color:#94a3b8;font:11.5px ui-monospace,monospace}' +
+        '#ppCommitModal .cm-pushbtn{height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(56,189,248,.55);background:rgba(14,165,233,.16);color:#7dd3fc;font:600 12px Inter,sans-serif;cursor:pointer;white-space:nowrap}' +
+        '#ppCommitModal .cm-gh{color:#94a3b8;font-size:12px}#ppCommitModal .cm-files{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}' +
+        '#ppCommitModal .cm-f{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;background:#0b0d13;font-size:12px;cursor:pointer}#ppCommitModal .cm-f.sec{opacity:.55}' +
+        '#ppCommitModal .cm-f i{font-style:normal;font-family:monospace;color:#fde68a;width:18px}#ppCommitModal .cm-f .p{font-family:monospace;color:#e2e8f0;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#ppCommitModal .cm-f .n{color:#64748b;font-family:monospace;font-size:11px}' +
+        '#ppCommitModal .cm-f button{height:24px;padding:0 8px;border-radius:6px;border:1px solid rgba(125,211,252,.35);background:none;color:#7dd3fc;cursor:pointer;font-size:11px}' +
+        '#ppCommitModal .cm-diff{max-height:260px;overflow:auto;background:#05070b;border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:10px;font:11.5px/1.45 ui-monospace,monospace;color:#94a3b8;white-space:pre}#ppCommitModal .cm-diff .a{color:#86efac}#ppCommitModal .cm-diff .d{color:#fca5a5}#ppCommitModal .cm-diff .h{color:#7dd3fc}' +
+        '#ppCommitModal .cm-msg{width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0b0d13;color:#f1f5f9;font:12.5px Inter,sans-serif;resize:vertical}' +
+        '#ppCommitModal .cm-all{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:10px;background:rgba(234,88,12,.07);border:1px solid rgba(251,146,60,.25)}#ppCommitModal .cm-all span{margin-right:auto;color:#cbd5e1}#ppCommitModal .cm-all button{height:32px;padding:0 12px;border-radius:8px;font:600 12px Inter,sans-serif;cursor:pointer}' +
+        '#ppCommitModal .cm-apply{border:1px solid rgba(251,146,60,.5);background:rgba(234,88,12,.15);color:#fdba74}' +
+        '#ppCommitModal .cm-ok{border:1px solid rgba(45,212,191,.5);background:rgba(20,184,166,.15);color:#5eead4}';
+      document.head.appendChild(c);
+    }
+    function placeCommitBtn() {
+      var b = document.getElementById('ppCommitBtn'); if (!b) return;
+      var ov = document.getElementById('protoPlayOverlay');
+      var playOpen = ov && ov.classList.contains('open');
+      var host = playOpen ? ov.querySelector('.pp-topbar .pp-right') : (document.querySelector('body > header .hdr-right') || document.querySelector('body > header'));
+      if (!host) return;
+      if (b.parentNode !== host) {
+        if (playOpen) { var g = document.getElementById('ppTopGemBtn'); host.insertBefore(b, g && g.parentNode === host ? g : host.firstChild); }
+        else host.insertBefore(b, host.firstChild);
+      }
+      b.style.height = playOpen ? '' : '30px'; b.style.marginRight = playOpen ? '' : '8px'; b.style.borderRadius = playOpen ? '' : '8px'; b.style.padding = playOpen ? '' : '0 11px'; b.style.cursor = 'pointer';
+    }
+    setInterval(placeCommitBtn, 800);
+    setInterval(function () { window.protoRefreshCommitCount(); }, 20000);
+    setTimeout(function () { window.protoRefreshCommitCount(); }, 3000);
+  })();
+
+  window.protoRevertAll = async function () {
+    if (protoState.revertBase == null) { showBezelFeedback('Nothing to revert yet'); return; }
+    var post = function (b) { return fetch('/api/proto/mutate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ appId: CUR_APP, studioPort: CUR_PORT }, b)) }).then(function (r) { return r.json(); }); };
+    var h = await post({ op: 'history_len' });
+    var n = (h && h.ok) ? h.undo - protoState.revertBase : 0;
+    if (n <= 0) { showBezelFeedback('No changes since you opened Edit Live'); return; }
+    if (!confirm('Revert all ' + n + ' change' + (n === 1 ? '' : 's') + ' made since you opened Edit Live?\nThis includes changes the AI made. You can redo them with Ctrl+Shift+Z.')) return;
+    var r = await post({ op: 'revert_to', target: protoState.revertBase });
+    protoState.stateBust = Date.now();
+    selectEditLayer(null);
+    await refreshBundleFromServer();
+    await loadFrameIntoPlayer(protoState.activeFrameId, false);
+    showBezelFeedback('⟲ Reverted ' + ((r && r.undone) || 0) + ' change' + (((r && r.undone) || 0) === 1 ? '' : 's'));
+  };
+
+  // Design fields apply by themselves: no need to press "Save changes"
+  (function () {
+    var t = null, busy = false, again = false;
+    var IDS = /^ppInp(Text|X|Y|W|H|Fill|FillPicker|Stroke|StrokePicker|Radius|FontSize|Opacity)$/;
+    function run() {
+      if (busy) { again = true; return; }
+      if (!protoState.selectedLayer || typeof window.applyProtoLayerEdits !== 'function') return;
+      busy = true; window.__ppAutoApplying = true;
+      Promise.resolve(window.applyProtoLayerEdits()).catch(function () {}).then(function () {
+        busy = false; window.__ppAutoApplying = false;
+        if (again) { again = false; schedule(250); }
+      });
+    }
+    function schedule(ms) { clearTimeout(t); t = setTimeout(run, ms); }
+    document.addEventListener('input', function (e) {
+      var id = e.target && e.target.id; if (!id || !IDS.test(id) || !protoState.open) return;
+      schedule(/Picker$/.test(id) ? 350 : 700);
+    }, true);
+    document.addEventListener('change', function (e) {
+      var id = e.target && e.target.id; if (!id || !IDS.test(id) || !protoState.open) return;
+      schedule(60);
+    }, true);
+    document.addEventListener('focusout', function (e) {
+      if (!(e.target && e.target.closest && e.target.closest('#ppInsBody'))) return;
+      setTimeout(function () {
+        var still = document.activeElement && document.activeElement.closest && document.activeElement.closest('#ppInsBody');
+        if (!still && window.__ppPendingRepick && !busy) { var id = window.__ppPendingRepick; window.__ppPendingRepick = null; window.protoPickLayerById(id); }
+      }, 50);
+    }, true);
+  })();
+
+  window.protoSetLayout = async function (props) {
+    var l = protoState.selectedLayer; if (!l) return;
+    try {
+      var r = await fetch('/api/proto/mutate', { method: 'POST', headers: { 'Content-Type': 'application/json' },   // this app's own Studio
+        body: JSON.stringify({ appId: CUR_APP, studioPort: CUR_PORT, op: 'set_layout', nodeId: l.id, props: props }) });
+      var j = await r.json();
+      if (!j.ok) { showBezelFeedback(j.error || 'Could not change the layout'); return; }
+      var keep = l.id;
+      protoState.stateBust = Date.now();
+      await refreshBundleFromServer();
+      await loadFrameIntoPlayer(protoState.activeFrameId, false);
+      if (typeof window.protoPickLayerById === 'function') window.protoPickLayerById(keep);
+    } catch (e) { showBezelFeedback('Could not change the layout'); }
+  };
+
+  // Inline "Ask AI" in the inspector: sends through this Studio's AI drawer, scoped to the selected layer, wireframe-only branch
+  window.protoAskAiInline = async function() {
+    var ta = document.getElementById('ppAskInlineInput');
+    var q = ta ? ta.value.trim() : '';
+    var l = protoState.selectedLayer;
+    if (!q || !l) { if (ta) ta.focus(); return; }
+    try { await fetch('/api/select-node?id=' + encodeURIComponent(l.id), { method: 'POST' }); if (typeof pollState === 'function') await pollState(true); } catch (_) {}
+    if (typeof window.setGemBranchMode === 'function') window.setGemBranchMode('wireframe', false);
+    if (typeof window.openGeminiWithContext === 'function') window.openGeminiWithContext(true);
+    var fr = (protoState.frameData && protoState.frameData.frame) || {};
+    var par = ((protoState.frameData && protoState.frameData.layers) || []).filter(function (x) { return x.id === l.parentId; })[0];
+    var ctx = 'Screen: ' + String(fr.name || '').split(' · Unreviewed')[0] + ' (frame #' + (protoState.activeFrameId || fr.id || '?') + ')\n' +
+      'Layer: ' + l.name + ' (' + l.type + ' #' + l.id + ')' + (par ? ' inside "' + par.name + '"' : '') + '\n' +
+      'Position x ' + Math.round(l.x || 0) + ', y ' + Math.round(l.y || 0) + ' · size ' + Math.round(l.rw || 0) + '×' + Math.round(l.rh || 0) +
+      ((l.characters || l.childText) ? ' · text "' + String(l.characters || l.childText).slice(0, 120) + '"' : '') +
+      (l.fillHex ? ' · fill ' + l.fillHex : '') + ' · click action: ' + (l.actionType || 'none') + '\n' +
+      'Change the WIREFRAME only (do not edit app code yet): ' + q;
+    setTimeout(function() {
+      var gi = document.getElementById('gemInput');
+      if (!gi || typeof window.sendGeminiPrompt !== 'function') { window.protoAskAiAboutSelected(); return; }
+      gi.value = ctx; gi.dispatchEvent(new Event('input', { bubbles: true }));
+      window.sendGeminiPrompt();
+      if (ta) ta.value = '';
+    }, 200);
+  };
+
+  // "Ask AI about this": open the hub's orchestrator chat with the selected layer's details already in the message box
+  window.protoAskAiAboutSelected = function() {
+    var l = protoState.selectedLayer; if (!l) return;
+    var fr = (protoState.frameData && protoState.frameData.frame) || {};
+    var screen = String(fr.name || '').split(' · Unreviewed')[0];
+    var lines = [
+      '[Craftlas · ' + CUR_APP + ' · Studio :' + CUR_PORT + ']',
+      'Screen: ' + screen + ' (frame #' + (protoState.activeFrameId || fr.id || '?') + ')',
+      'Layer: ' + l.name + ' (' + l.type + ' #' + l.id + ')' + (l.parentLayout ? ' inside auto layout' : ''),
+      'Position: x ' + Math.round(l.x || 0) + ', y ' + Math.round(l.y || 0) + ' · size ' + Math.round(l.rw || 0) + '×' + Math.round(l.rh || 0),
+      (l.characters || l.childText) ? ('Text: "' + String(l.characters || l.childText).slice(0, 120) + '"') : '',
+      (l.actionType && l.actionType !== 'none') ? ('Click action: ' + l.actionType) : 'Click action: none',
+      '',
+      'My question: '
+    ].filter(function(x) { return x !== ''; }).join('\n') + ' ';
+    var hub = 'http://' + location.hostname + ':8780/ai/master/orchestrator?prompt=' + encodeURIComponent(lines);
+    window.open(hub, '_blank', 'noopener');
+  };
+
+  // Step up to the containing layer (button in the panel, or Esc while a layer is selected in Edit Live)
+  window.protoSelectParent = function() {
+    var l = protoState.selectedLayer; if (!l || !protoState.frameData) return;
+    var p = (protoState.frameData.layers || []).filter(function(x) { return x.id === l.parentId; })[0];
+    if (p) selectEditLayer(p);
+  };
 
   window.protoPickLayerById = function(nid) {
     if (!protoState.frameData) return;
@@ -4045,7 +4783,7 @@ PROTO_PLAYER_JS = r"""(function(){
     var sel = document.getElementById('ppScreenSelect');
     if (sel) {
       sel.innerHTML = protoState.manifestFrames.map(function(f) {
-        return '<option value="' + f.id + '">' + esc((f.isModal ? '⧉ ' : '📱 ') + f.name) + '</option>';
+        return '<option value="' + f.id + '" data-page="' + esc(f.pageId || '') + '">' + esc((f.isModal ? '⧉ ' : '📱 ') + f.name) + '</option>';
       }).join('');
     }
     return true;
@@ -4107,12 +4845,19 @@ PROTO_PLAYER_JS = r"""(function(){
         alert((data && data.error) ? data.error : 'Failed to apply edit');
       } else {
         var keepLayerId = layer.id;
+        protoState.stateBust = Date.now();                    // show the new look right away (no cached image)
         await refreshBundleFromServer();
-        loadFrameIntoPlayer(protoState.activeFrameId, false);
-        window.protoPickLayerById(keepLayerId);
+        await loadFrameIntoPlayer(protoState.activeFrameId, false);
+        var typing = window.__ppAutoApplying && document.activeElement && document.activeElement.closest && document.activeElement.closest('#ppInsBody');
+        if (typing) {                                          // keep the field you're typing in; just refresh the data + selection box
+          var fresh = ((protoState.frameData && protoState.frameData.layers) || []).filter(function (x) { return x.id === keepLayerId; })[0];
+          if (fresh) { protoState.selectedLayer = fresh; window.__ppPendingRepick = keepLayerId; }
+        } else {
+          window.protoPickLayerById(keepLayerId);
+        }
         if (typeof lastPngKey !== 'undefined') lastPngKey = '';
         if (typeof pollState === 'function') pollState(true);
-        showBezelFeedback('✓ Updated & saved .figcraft');
+        showBezelFeedback(window.__ppAutoApplying ? '✓ Applied' : '✓ Updated & saved .figcraft');
       }
     } catch (err) {
       alert('Live edit failed: ' + err);
@@ -4360,8 +5105,14 @@ PROTO_PLAYER_JS = r"""(function(){
       showBezelFeedback('💾 Saved .figcraft archive');
       return;
     }
+    protoState.stateBust = Date.now();          // the doc changed: never reuse the cached screen image
+    showBezelFeedback(op === 'undo' ? '↶ Undo' : '↷ Redo');
     await refreshBundleFromServer();
-    loadFrameIntoPlayer(protoState.activeFrameId, false);
+    await loadFrameIntoPlayer(protoState.activeFrameId, false);
+    if (protoState.selectedLayer && typeof window.protoPickLayerById === 'function') {
+      var still = ((protoState.frameData && protoState.frameData.layers) || []).some(function (x) { return x.id === protoState.selectedLayer.id; });
+      if (still) window.protoPickLayerById(protoState.selectedLayer.id); else selectEditLayer(null);
+    }
     if (typeof lastPngKey !== 'undefined') lastPngKey = '';
     if (typeof pollState === 'function') pollState(true);
   };
@@ -4465,6 +5216,18 @@ PROTO_PLAYER_JS = r"""(function(){
     document.getElementById('protoPlayOverlay').classList.remove('open');
   };
 
+  // Ctrl/Cmd+Z undo · Ctrl/Cmd+Shift+Z or Ctrl+Y redo. Capture phase on window so the Studio's own shortcut can't run too.
+  window.addEventListener('keydown', function(ev) {
+    if (!protoState.open || ev.altKey || !(ev.ctrlKey || ev.metaKey)) return;
+    var k = String(ev.key || '').toLowerCase(); if (k !== 'z' && k !== 'y') return;
+    var tg = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : '';
+    if (tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
+    ev.preventDefault(); ev.stopImmediatePropagation();
+    if (ev.repeat || window.__ppUndoBusy) return;
+    window.__ppUndoBusy = true;
+    Promise.resolve(window.protoUndoRedo((k === 'y' || ev.shiftKey) ? 'redo' : 'undo')).catch(function () {}).then(function () { window.__ppUndoBusy = false; });
+  }, true);
+
   window.addEventListener('keydown', function(ev) {
     if (!protoState.open) return;
     var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
@@ -4511,7 +5274,9 @@ PROTO_PLAYER_JS = r"""(function(){
       }
       if (protoState.mode === 'edit' && protoState.selectedLayer) {
         ev.preventDefault();
-        selectEditLayer(null);
+        // Esc steps up to the containing layer; at the top it clears the selection
+        var parentEsc = (protoState.frameData && protoState.frameData.layers || []).filter(function(x) { return x.id === protoState.selectedLayer.parentId; })[0];
+        selectEditLayer(parentEsc || null);
         return;
       }
       if (protoState.overlayFrameId) {
@@ -5010,6 +5775,18 @@ def _wb_sandboxes(cfg: dict) -> dict:
 
 def _wb_save_sandboxes(cfg: dict, sb: dict) -> None:
     st = _load_or_init_app_sync_state(cfg)
+    # A copy that goes away takes its original off the Workbench list too (otherwise the Workbench
+    # count keeps counting items you already deleted).
+    try:
+        old = st.get("workbenchSandboxes") or {}
+        gone = {int((v or {}).get("origRoot") or 0) for k, v in old.items() if k not in (sb or {})}
+        kept = {int((v or {}).get("origRoot") or 0) for v in (sb or {}).values()}
+        gone -= kept
+        gone.discard(0)
+        if gone:
+            st["workbenchItems"] = [int(x) for x in (st.get("workbenchItems") or []) if int(x) not in gone]
+    except Exception:
+        pass
     st["workbenchSandboxes"] = sb
     _save_app_sync_state(cfg, st)
 
@@ -5109,7 +5886,8 @@ def _wb_ensure_section(mcp_port: int, doc_id: int, cfg: dict) -> int:
     sb_ids = {int(k) for k in _wb_sandboxes(cfg)}
     real_right, top = _wb_workspace_origin(mcp_port, doc_id, sb_ids)
     if real_right <= 0.0:
-        raise RuntimeError("could not read the page layout to find free space for the Workbench")
+        # Empty page (e.g. a new blank document): nothing to sit beside, so start the Workbench at the origin.
+        real_right, top = -800.0, 0.0
     res = _mcp_call_json(mcp_port, "batch", {
         "document": doc_id, "label": "Workbench: create section",
         "commands": [
@@ -5538,6 +6316,26 @@ def _wb_luma(fills) -> float:
 def _wb_tool(mcp_port: int, doc_id: int, cfg: dict, data: dict) -> dict:
     """Figma-style building inside the Workbench: draw frame / rectangle / ellipse / text, auto layout, components, align."""
     action = str(data.get("action") or "")
+    # Pages mode: on a workbench page ("WB · name") everything on that page is yours to draw and edit.
+    wb_page = 0
+    try:
+        _pl = _wb_run(mcp_port, doc_id, "page.list", {})
+        _cur = next((p for p in (_pl if isinstance(_pl, list) else []) if p.get("current")), None)
+        if _cur and str(_cur.get("name") or "").startswith("WB \u00b7 "):
+            wb_page = int(_cur.get("id") or 0)
+    except Exception:
+        wb_page = 0
+    if wb_page:
+        sec_id = -1
+        scratch = {wb_page}
+        def _walkp(n):
+            if isinstance(n, dict):
+                if n.get("id"):
+                    scratch.add(int(n["id"]))
+                for c in n.get("children") or []:
+                    _walkp(c)
+        _walkp(_mcp_call_json(mcp_port, "get_node", {"document": doc_id, "id": wb_page, "depth": 24, "fields": ["name"]}))
+        return _wb_tool_body(mcp_port, doc_id, cfg, data, action, sec_id, scratch, wb_page)
     sec_id = int(_wb_section_state(cfg).get("id") or 0)
     if not sec_id and action in ("build", "image", "create"):
         sec_id = _wb_ensure_section(mcp_port, doc_id, cfg)         # the first thing you make creates the Workbench
@@ -5555,14 +6353,18 @@ def _wb_tool(mcp_port: int, doc_id: int, cfg: dict, data: dict) -> dict:
     except Exception:
         scratch = _wb_scratch_ids(cfg)
     scratch.add(sec_id)
+    return _wb_tool_body(mcp_port, doc_id, cfg, data, action, sec_id, scratch, 0)
+
+
+def _wb_tool_body(mcp_port: int, doc_id: int, cfg: dict, data: dict, action: str, sec_id: int, scratch: set, wb_page: int) -> dict:
     if action == "create":
         kind = str(data.get("kind") or "")
         if kind not in ("frame", "section", "slice", "rectangle", "ellipse", "polygon", "star", "line", "arrow", "text", "vector"):
             raise RuntimeError("unknown shape")
-        parent_id = int(data.get("parentId") or 0) or sec_id
+        parent_id = int(data.get("parentId") or 0) or (wb_page or sec_id)
         if parent_id not in scratch:
             raise RuntimeError("things can only be drawn inside the Workbench")
-        pt = _wb_get_tree_shallow(mcp_port, doc_id, parent_id)
+        pt = None if (wb_page and parent_id == wb_page) else _wb_get_tree_shallow(mcp_port, doc_id, parent_id)
         pab = (pt or {}).get("absoluteBounds") or {}
         px0, py0 = float(pab.get("x") or 0.0), float(pab.get("y") or 0.0)
         x = float(data.get("x") or 0.0) - px0
@@ -5588,6 +6390,8 @@ def _wb_tool(mcp_port: int, doc_id: int, cfg: dict, data: dict) -> dict:
             fill = {"frame": "#ffffff", "section": None, "slice": None}.get(kind, "#d9d9d9")
             params = {"type": kind, "name": names[kind], "parent": parent_id, "x": round(x, 1), "y": round(y, 1), "width": round(w, 1), "height": round(h, 1), "select": False,
                       "props": ({"fill": fill} if fill else {})}
+        if wb_page and parent_id == wb_page:
+            params.pop("parent", None)          # straight onto the workbench page
         res = _mcp_call_json(mcp_port, "batch", {"document": doc_id, "label": "Workbench: draw " + kind, "commands": [{"command": "node.create", "params": params}]})
         r0 = res[0] if isinstance(res, list) and res else {}
         nid = int((r0.get("result", r0) if isinstance(r0, dict) else {}).get("id") or (r0 or {}).get("id") or 0)
@@ -5988,7 +6792,7 @@ def _wb_tool(mcp_port: int, doc_id: int, cfg: dict, data: dict) -> dict:
             out = {"ok": True}
         else:
             raise RuntimeError("unknown Workbench action")
-    if action in ("create", "image", "move", "resize", "duplicate", "place", "aiedit"):      # only these can push things past the Workbench edge; the rest must not add history steps
+    if not wb_page and action in ("create", "image", "move", "resize", "duplicate", "place", "aiedit"):      # only these can push things past the Workbench edge; the rest must not add history steps
         _wb_relayout(mcp_port, doc_id, cfg)
     _auto_save_figcraft(mcp_port, doc_id, cfg)
     return out
@@ -7412,6 +8216,121 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 handler._send_bytes(200, "application/json", json.dumps(full_payload).encode("utf-8"))
                 return True
 
+            if op == "structure":
+                # Edit Live: wrap / group / ungroup / auto-arrange selected layers (FigCraft commands, undoable)
+                allowed = {"object.frameSelection", "object.group", "object.ungroup", "layout.suggest", "layout.add", "layout.remove"}
+                cmd = str(data.get("command") or "")
+                ids = [int(x) for x in (data.get("ids") or []) if str(x).lstrip("-").isdigit()][:200]
+                if cmd not in allowed or not ids:
+                    handler._send_bytes(400, "application/json", b'{"ok":false,"error":"Not allowed"}')
+                    return True
+                params = {"ids": ids}
+                if data.get("name") and cmd in ("object.frameSelection", "object.group"):
+                    params["name"] = str(data.get("name"))[:80]
+                if data.get("direction") and cmd in ("layout.add", "layout.suggest"):
+                    params["direction"] = str(data.get("direction"))
+                res = _wb_run(mcp_port, doc_id, cmd, params)
+                _record_session_change(eff_app_id, doc_id, ids, "structure")
+                _auto_save_figcraft(mcp_port, doc_id, cfg)
+                ep = _invalidate_port_cache(mcp_port)
+                handler._send_bytes(200, "application/json", json.dumps({"ok": True, "epoch": ep, "result": res}, default=str).encode("utf-8"))
+                return True
+
+            if op in ("history_len", "revert_to"):
+                # Edit Live "Revert all": undo back to the history length recorded when Edit Live was opened
+                def _hist():
+                    d = _mcp_call_json(mcp_port, "inspect_document", {"document": doc_id, "depth": 0}) or {}
+                    h = d.get("history") or {}
+                    return len(h.get("undo") or []), int(h.get("redo") or 0)
+                n, _r = _hist()
+                if op == "history_len":
+                    handler._send_bytes(200, "application/json", json.dumps({"ok": True, "undo": n}).encode("utf-8"))
+                    return True
+                target = max(0, int(data.get("target") or 0))
+                done = 0
+                while n > target and done < 500:
+                    _mcp_call_raw(mcp_port, "undo", {"document": doc_id})
+                    done += 1
+                    n2, _r = _hist()
+                    if n2 >= n:
+                        break
+                    n = n2
+                _auto_save_figcraft(mcp_port, doc_id, cfg)
+                ep = _invalidate_port_cache(mcp_port)
+                handler._send_bytes(200, "application/json", json.dumps({"ok": True, "undone": done, "epoch": ep}).encode("utf-8"))
+                return True
+
+            if op == "set_layout":
+                # Edit Live → Layout: auto layout direction, spacing, padding, alignment (FigCraft set_properties)
+                node_id = int(data.get("nodeId") or 0)
+                props = {k: v for k, v in (data.get("props") or {}).items() if k in ("layout", "gap", "padding", "mainAlign", "crossAlign", "wrap")}
+                if node_id <= 0 or not props:
+                    handler._send_bytes(400, "application/json", b'{"ok":false,"error":"Missing nodeId or props"}')
+                    return True
+                res = _mcp_call_json(mcp_port, "set_properties", {"document": doc_id, "ids": [node_id], "props": props})
+                _record_session_change(eff_app_id, doc_id, [node_id], "layout")
+                _auto_save_figcraft(mcp_port, doc_id, cfg)
+                ep = _invalidate_port_cache(mcp_port)
+                handler._send_bytes(200, "application/json", json.dumps({"ok": True, "epoch": ep, "result": res}, default=str).encode("utf-8"))
+                return True
+
+            if op == "setvars":
+                # Play: a click that changes prototype state (variables); the screen is re-rendered afterwards
+                _done = 0
+                for _a in (data.get("actions") or [])[:50]:
+                    try:
+                        _wb_run(mcp_port, doc_id, "variable.set", {"variable": _a.get("variable"), "value": _a.get("value")})
+                        _done += 1
+                    except Exception:
+                        pass
+                handler._send_bytes(200, "application/json", json.dumps({"ok": True, "set": _done}).encode("utf-8"))
+                return True
+
+            if op == "wb_pages":
+                # Workbench pages: each workbench is a real page named "WB · <name>" (kept out of the app's screens).
+                _act = str(data.get("action") or "list")
+                _pfx = "WB \u00b7 "
+                def _pages():
+                    r = _wb_run(mcp_port, doc_id, "page.list", {})
+                    return r if isinstance(r, list) else (r.get("pages") or [])
+                def _is_wb(pid):
+                    return any(int(p.get("id") or 0) == pid and str(p.get("name") or "").startswith(_pfx) for p in _pages())
+                with _WB_LOCK:
+                    _pid = int(data.get("pageId") or 0)
+                    _nm = str(data.get("name") or "").strip()[:60]
+                    if _act == "add":
+                        _before = {int(p.get("id") or 0) for p in _pages()}
+                        _wb_run(mcp_port, doc_id, "page.add", {"name": _pfx + (_nm or "Workbench")})
+                        _new = [p for p in _pages() if int(p.get("id") or 0) not in _before]
+                        _pid = int(_new[0]["id"]) if _new else 0
+                        if _pid:
+                            _wb_run(mcp_port, doc_id, "page.select", {"id": _pid})
+                    elif _act == "rename":
+                        if not _nm or not _is_wb(_pid):
+                            raise RuntimeError("only a workbench page can be renamed here")
+                        _wb_run(mcp_port, doc_id, "page.rename", {"id": _pid, "name": _pfx + _nm})
+                    elif _act == "delete":
+                        if not _is_wb(_pid):
+                            raise RuntimeError("only a workbench page can be deleted here")
+                        _wb_run(mcp_port, doc_id, "page.delete", {"id": _pid})
+                    elif _act == "select":
+                        if not any(int(p.get("id") or 0) == _pid for p in _pages()):
+                            raise RuntimeError("that page no longer exists")
+                        _wb_run(mcp_port, doc_id, "page.select", {"id": _pid})
+                    if _act in ("add", "rename", "delete"):
+                        try:
+                            _auto_save_figcraft(mcp_port, doc_id, cfg)
+                        except Exception:
+                            pass
+                    _all = _pages()
+                _out = {"ok": True, "pageId": _pid,
+                        "pages": [{"id": int(p.get("id") or 0), "name": str(p.get("name") or "")[len(_pfx):], "current": bool(p.get("current"))}
+                                  for p in _all if str(p.get("name") or "").startswith(_pfx)],
+                        "current": next((int(p.get("id") or 0) for p in _all if p.get("current")), 0),
+                        "mainPages": [int(p.get("id") or 0) for p in _all if not str(p.get("name") or "").startswith(_pfx) and not p.get("divider")]}
+                handler._send_bytes(200, "application/json", json.dumps(_out).encode("utf-8"))
+                return True
+
             if op == "workbench_items":
                 with _WB_LOCK:
                     _st = _load_or_init_app_sync_state(cfg)
@@ -7429,9 +8348,8 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
                 return True
 
             if op in ("workbench_open", "workbench_list", "workbench_sync", "workbench_discard", "workbench_stage", "workbench_relayout", "workbench_resize", "wb_tool", "workbench_sync_creation"):
-                if app_id == "figcraft_android":
-                    handler._send_bytes(403, "application/json", b'{"ok":false,"error":"Use Master Orchestrator (:8780) to edit FigCraft Studio itself."}')
-                    return True
+                # The Workbench is scratch space for making assets, so it is allowed in Craftlas's own studio too
+                # (the user asked for it on 2026-11-28; the old self-edit lock here returned 403).
                 with _WB_LOCK:  # one Workbench operation at a time, so two quick taps can never both create a copy
                     _wb_adopt_loose(mcp_port, doc_id, cfg)
                     if op == "workbench_open":
