@@ -249,7 +249,7 @@ def scan_screens(app_id: str, deep: bool = False) -> dict:
 
     def say(step, text):
         steps.append({"step": step, "text": text, "at": int(time.time() * 1000)})
-        req.update({"phase": "screens", "status": "scanning", "step": step, "stepText": text, "steps": steps[-40:]})
+        req.update({"phase": "screens", "status": "scanning", "step": step, "stepText": text, "steps": steps[-60:], "deep": bool(deep)})
         req_path.write_text(json.dumps(req, indent=2), "utf-8")
 
     try:

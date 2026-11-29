@@ -1120,6 +1120,24 @@
     applicationId: 'Application ID', versionName: 'Version', libraries: 'Libraries', activities: 'Activities' };
   var SCAN_STEPS = [['reading', 'Read the code'], ['sorting', 'Sort screens and components'], ['engine', 'Start the wireframe engine'],
     ['screens', 'Draw the screens'], ['components', 'Draw the components'], ['saving', 'Save the wireframe']];
+  // Overall scan progress 0–100 from the step + "N of M" in the step text (deep scans spend most time rendering)
+  var SCAN_BANDS = { reading: [0, 4], sorting: [4, 78], engine: [78, 80], screens: [80, 92], components: [92, 97], saving: [97, 100] };
+  window.fcScanProgress = function (st) {
+    if (!st) return { pct: 0, label: '' };
+    if (st.status === 'done') return { pct: 100, label: 'Done' };
+    var band = SCAN_BANDS[st.step] || [0, 4], m = String(st.stepText || '').match(/(\d+) of (\d+)/);
+    var f = m ? Math.min(1, (+m[1]) / Math.max(1, +m[2])) : 0.15;
+    var pct = Math.round(band[0] + (band[1] - band[0]) * f);
+    var eta = '';
+    if (m && st.steps && st.steps.length > 1) {                 // ETA from the rate of "N of M" updates in this step
+      var pts = st.steps.filter(function (s) { return s.step === st.step && /(\d+) of (\d+)/.test(s.text); });
+      if (pts.length >= 2) {
+        var a = pts[0], b = pts[pts.length - 1], na = +a.text.match(/(\d+) of/)[1], nb = +b.text.match(/(\d+) of/)[1];
+        if (nb > na) { var per = (b.at - a.at) / (nb - na), left = Math.max(0, (+m[2] - nb) * per); var mins = Math.round(left / 60000); eta = left < 60000 ? '<1 min left' : '~' + mins + ' min left'; }
+      }
+    }
+    return { pct: pct, label: (m ? m[1] + ' of ' + m[2] : ''), eta: eta };
+  };
   function openScanReview(appId, res) {
     var old = document.getElementById('fcScanDlg'); if (old) old.remove();
     var css = document.getElementById('fcScanDlgCss');
@@ -1147,6 +1165,8 @@
         '#fcScanDlg .live{color:#94a3b8;font:500 11px "JetBrains Mono",monospace;margin-top:10px;min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
         '#fcScanDlg .sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;}' +
         '#fcScanDlg .sum div{border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#0a0c12;padding:10px;text-align:center;}' +
+        '#fcScanDlg .fc-pbar{height:8px;border-radius:99px;background:#1e2330;overflow:hidden;margin:12px 0 4px}#fcScanDlg .fc-pbar-in{height:100%;background:linear-gradient(90deg,#6366f1,#2dd4bf);border-radius:99px;transition:width .5s ease}' +
+        '#fcScanDlg .fc-pbar-t{display:flex;justify-content:space-between;font-size:11.5px;color:#94a3b8;margin-bottom:8px}#fcScanDlg .fc-pbar-t b{color:#e2e8f0}' +
         '#fcScanDlg .sum b{display:block;font:650 20px Inter,sans-serif;color:#f1f5f9;}#fcScanDlg .sum span{color:#64748b;font-size:11px;}' +
         '@keyframes fcScanSpin{to{transform:rotate(360deg)}}';
       document.head.appendChild(css);
@@ -1238,6 +1258,7 @@
       } else btns = '<button class="btn" id="fcScanCancel2" title="The scan keeps running">Hide</button>';
       box.innerHTML = '<span class="phase">Scan · step 2 of 2</span><h3>' + (done ? 'Scan finished' : failed ? 'Scan failed' : 'Scanning the app') + '</h3>' +
         '<div class="sub">' + (done ? 'The wireframe for <b>' + esc3(appId) + '</b> is on the canvas.' : failed ? 'The scan of <b>' + esc3(appId) + '</b> stopped.' : 'Reading <b>' + esc3(appId) + '</b> and writing its wireframe. This window follows each step.') + '</div>' +
+        (!done && !failed ? (function () { var p = window.fcScanProgress(st); return '<div class="fc-pbar"><div class="fc-pbar-in" style="width:' + p.pct + '%"></div></div><div class="fc-pbar-t"><b>' + p.pct + '%</b><span>' + esc3(p.label) + (p.eta ? ' · ' + esc3(p.eta) : '') + '</span></div>'; })() : '') +
         '<div class="steps">' + list + '</div>' +
         (failed ? '<div class="err">' + esc3(st.stepText || '') + '</div>' : '<div class="live">' + esc3(done ? '' : (st.stepText || 'Starting…')) + '</div>') + sum +
         '<div class="row">' + btns + '</div>';
@@ -1594,4 +1615,37 @@
   installFileMenu();
   setInterval(installFileMenu, 1500);
   window.fcOpenNewAppPicker = openPicker;
+})();
+
+/* ---- Scan progress pill in the header: visible while a scan of this app runs, even with the dialog hidden ---- */
+(function () {
+  var APPID = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || '';
+  if (!APPID) return;
+  var pill = null, busyMs = 4000;
+  function ensure() {
+    if (pill && document.body.contains(pill)) return pill;
+    pill = document.createElement('button'); pill.id = 'fcScanPill'; pill.type = 'button';
+    pill.title = 'Scan in progress — click to open it';
+    pill.style.cssText = 'display:none;align-items:center;gap:8px;height:30px;padding:0 12px;margin:0 6px;border-radius:999px;border:1px solid rgba(99,102,241,.5);background:#141826;color:#c7d2fe;font:600 11.5px Inter,sans-serif;cursor:pointer;white-space:nowrap';
+    pill.innerHTML = '<span class="t">Scanning</span><span style="width:90px;height:6px;border-radius:99px;background:#1e2330;overflow:hidden;display:inline-block"><span class="b" style="display:block;height:100%;width:0;background:linear-gradient(90deg,#6366f1,#2dd4bf);transition:width .5s"></span></span><span class="p" style="font-family:monospace">0%</span>';
+    pill.onclick = function () { if (typeof window.fcOpenScanReview === 'function') window.fcOpenScanReview(APPID); };
+    var host = document.querySelector('body > header .hdr-right') || document.querySelector('body > header') || document.body;
+    host.insertBefore(pill, host.firstChild);
+    return pill;
+  }
+  function tick() {
+    fetch('/api/scan/status?appId=' + encodeURIComponent(APPID), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      var el = ensure();
+      var running = j && j.ok && j.status === 'scanning';
+      el.style.display = running && !document.getElementById('fcScanDlg') ? 'inline-flex' : 'none';
+      if (running) {
+        var p = window.fcScanProgress ? window.fcScanProgress(j) : { pct: 0 };
+        el.querySelector('.b').style.width = p.pct + '%';
+        el.querySelector('.p').textContent = p.pct + '%';
+        el.querySelector('.t').textContent = (j.deep ? 'Deep scan' : 'Scanning') + (p.label ? ' · ' + p.label : '') + (p.eta ? ' · ' + p.eta : '');
+      }
+      busyMs = running ? 3000 : 15000;
+    }).catch(function () { busyMs = 15000; }).then(function () { setTimeout(tick, busyMs); });
+  }
+  setTimeout(tick, 2500);
 })();
