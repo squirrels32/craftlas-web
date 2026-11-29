@@ -1668,20 +1668,8 @@ PROTO_PLAYER_JS = r"""(function(){
       playHost.appendChild(existingPlayBtn);
     }
 
-    var existingBlkBtn = document.getElementById('btnCanvasBlockBuilder');
-    if (!existingBlkBtn) {
-      var blkBtn = document.createElement('button');
-      blkBtn.type = 'button';
-      blkBtn.id = 'btnCanvasBlockBuilder';
-      blkBtn.className = 'icon-btn canvas-block-btn';
-      blkBtn.title = 'Edit Selected Asset Style or + Add Components (0 AI calls)';
-      blkBtn.innerHTML = '<span style="font-size:12.5px;line-height:1;">✎</span><span class="hdr-btn-label">Edit &amp; Add</span><span style="font-size:9.5px;opacity:0.8;">▾</span>';
-      blkBtn.onclick = function(ev) { window.toggleCanvasBlockBuilder(ev); };
-      playHost.appendChild(blkBtn);
-    } else {
-      if (existingBlkBtn.parentNode !== playHost) playHost.appendChild(existingBlkBtn);
-      existingBlkBtn.onclick = function(ev) { window.toggleCanvasBlockBuilder(ev); };
-    }
+    var oldBlkBtn = document.getElementById('btnCanvasBlockBuilder');   // the header "Edit & Add" button was removed
+    if (oldBlkBtn) oldBlkBtn.remove();
 
     // Keep Logo-Only Gemini button right beside [Viewport, ▶ Play, ✎ Edit & Add] inside #hdrCenter!
     if (existingGemBtnInHdr) {
