@@ -1,0 +1,14 @@
+{
+  "runtimeTargets": {
+    "my-app": {
+      "services": [
+        {
+          "manager": "systemd",
+          "unit": "my-app.service",
+          "label": "My App backend"
+        }
+      ]
+    }
+  },
+  "apkTargets": {}
+}

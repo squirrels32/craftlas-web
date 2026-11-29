@@ -10,7 +10,7 @@ Provides:
   2. Safe per-application restart (`studio`, `service`, or `both`):
      - Always saves `.figcraft` via `POST /save` before restarting any `figcraft-wireframe@` daemon
      - Preserves and re-applies any active custom viewport preset after daemon restart
-     - Never restarts protected `figcraft-mcp.service` (`:8788` Relofy collab) unless `confirm_protected=True`
+     - Never restarts protected `figcraft-mcp.service` (the shared collab engine) unless `confirm_protected=True`
 
 CLI Usage:
   python3 /opt/figcraft-mcp/restart_app.py --status
@@ -29,57 +29,26 @@ from pathlib import Path
 
 MANIFEST_PATH = Path(__import__("os").environ.get("FIGCRAFT_MANIFEST") or Path(__file__).with_name("apps_manifest.json"))
 RUNTIME_PY_PATH = Path("/opt/figcraft-mcp/app_wireframe_runtime.py")
-TV_BUILDERS_PY_PATH = Path("/opt/figcraft-mcp/tv_wireframe_builders.py")
 OUTPUT_DIR = Path("/root/output")
 
-APP_RUNTIME_TARGETS = {
-    "hextech-shield-tv-dev": {
-        "services": [{"manager": "systemd", "unit": "hextech-dev.service", "label": "Hextech Dev Backend (:8766/:8443)", "watchDir": "/root/projects/hextech_tv"}],
-        "androidPkg": "com.hextech.shield.iptv.dev",
-        "apkCandidates": [
-            "/root/output/HextechShieldTV-Dev.apk",
-            "/root/projects/hextech-shield-tv-dev/app/build/outputs/apk/release/app-release.apk",
-            "/root/projects/hextech-shield-tv-dev/app/build/outputs/apk/debug/app-debug.apk",
-        ],
-        "versionJson": "/root/output/hextech_shield_dev_version.json",
-    },
-    "figcraft_android": {
-        "services": [{"manager": "pm2", "unit": "figcraft-live-view", "label": "FigCraft Central Proxy (:8445)", "watchDir": "/opt/figcraft-mcp"}],
-        "androidPkg": "com.hextech.figcraft",
-        "apkCandidates": [
-            "/root/output/FigCraftStudio.apk",
-            "/root/projects/figcraft_android/FigCraftStudio.apk",
-        ],
-        "versionJson": "/root/output/figcraft-studio-version.json",
-    },
-    "orchestrator_android": {
-        "services": [{"manager": "systemd", "unit": "service-monitor.service", "label": "Master Orchestrator (:8780)", "watchDir": "/root/service-monitor", "detachedRestart": True}],
-        "androidPkg": "com.hextech.orchestrator",
-        "apkCandidates": [
-            "/root/output/MasterOrchestrator.apk",
-            "/root/projects/orchestrator_android/MasterOrchestrator.apk",
-            "/root/projects/orchestrator_android/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-    "flashcards": {
-        "services": [{"manager": "systemd", "unit": "flashcards.service", "label": "Flashcards Web App (:8000)", "watchDir": "/root/flashcards"}],
-    },
-    "hextech_android": {
-        "services": [{"manager": "systemd", "unit": "hextech.service", "label": "Hextech Stream Server", "watchDir": "/root/hextech_tv"}],
-        "androidPkg": "com.hextech.stream",
-        "apkCandidates": [
-            "/root/output/HextechStream.apk",
-            "/root/projects/hextech_android/HextechStream.apk",
-            "/root/projects/hextech_android/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-    "vsc_ide": {
-        "services": [{"manager": "systemd", "unit": "code-server@root.service", "label": "BYOS / Code-Server IDE", "watchDir": "/root/projects/vsc_ide"}],
-    },
-    "expo-ui": {
-        "services": [{"manager": "pm2", "unit": "relofy-android-preview", "label": "Relofy Preview Server", "watchDir": "/root/projects/expo-ui"}],
-    },
-}
+
+def _pm2_viewer(app_id: str) -> str:
+    """Name of a PM2 process that serves this app's Studio instead of systemd (local setting "studioPm2")."""
+    return str(((_local_settings().get("runtimeTargets") or {}).get(app_id) or {}).get("studioPm2") or "")
+
+
+def _local_settings() -> dict:
+    """Per-server app details (services, APK paths) live in apps_runtime.local.json next to this file (untracked)."""
+    import json as _j
+    from pathlib import Path as _P
+    f = _P(__file__).with_name("apps_runtime.local.json")
+    try:
+        return _j.loads(f.read_text("utf-8"))
+    except Exception:
+        return {}
+
+
+APP_RUNTIME_TARGETS = _local_settings().get("runtimeTargets", {})   # per-app services/APKs: local settings, not code
 
 
 def _read_boot_time_sec() -> float:
@@ -311,8 +280,8 @@ def get_all_restart_statuses(expected_ui_ver: str | None = None) -> dict:
             elif daemon_start > 0 and runtime_mtime > (daemon_start + 3.0):
                 studio_req_restart = True
                 studio_reason = "app_wireframe_runtime.py updated since Studio daemon started"
-        elif app_id == "expo-ui":
-            viewer_info = pm2_map.get("figcraft-live-view") or {}
+        elif _pm2_viewer(app_id):
+            viewer_info = pm2_map.get(_pm2_viewer(app_id)) or {}
             studio_online = studio_online and bool(viewer_info.get("online"))
             v_start = float(viewer_info.get("startEpoch") or 0.0)
             if viewer_info.get("online") and v_start > 0 and runtime_mtime > (v_start + 3.0):
@@ -394,8 +363,7 @@ def _wait_mcp_health(mcp_port: int, timeout_sec: float = 9.5) -> dict | None:
 
 
 def restart_application(app_id: str, target: str = "both", confirm_protected: bool = False) -> dict:
-    if app_id == "hextech-shield-tv":
-        app_id = "hextech-shield-tv-dev"
+    app_id = (_local_settings().get("aliases") or {}).get(app_id, app_id)
     manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
     apps = manifest.get("apps") or {}
     if app_id not in apps:
@@ -457,10 +425,10 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
                     urllib.request.urlopen(vp_req, timeout=12.0).read()
                 except Exception as vp_exc:
                     warnings.append(f"Viewport restore note: {vp_exc}")
-        elif app_id == "expo-ui":
+        elif _pm2_viewer(app_id):
             # Restart PM2 viewer safely without dropping protected :8788 multiplayer collab session
             subprocess.run(
-                ["/usr/local/bin/pm2", "restart", "figcraft-live-view"],
+                ["/usr/local/bin/pm2", "restart", _pm2_viewer(app_id)],
                 check=True,
                 timeout=12.0,
                 env={**os.environ, "PM2_HOME": "/root/.pm2"},
@@ -523,10 +491,10 @@ def restart_application(app_id: str, target: str = "both", confirm_protected: bo
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect or restart FigCraft Studio & target applications")
-    parser.add_argument("app_id", nargs="?", help="Application ID (e.g. hextech-shield-tv, flashcards, figcraft_android)")
+    parser.add_argument("app_id", nargs="?", help="Application ID (as in apps_manifest.json)")
     parser.add_argument("--status", action="store_true", help="Show restart-required & live status for all apps")
     parser.add_argument("--target", choices=["studio", "service", "both"], default="both", help="What to restart")
-    parser.add_argument("--confirm-protected", action="store_true", help="Also restart protected figcraft-mcp.service for expo-ui")
+    parser.add_argument("--confirm-protected", action="store_true", help="Also restart protected shared services")
     args = parser.parse_args()
 
     if args.status or not args.app_id:

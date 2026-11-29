@@ -92,7 +92,7 @@ def _resolve_studio_scope_for_handler(handler, studio_cfg: dict | None = None) -
     """Resolve the exact (manager, app_id, display_name) owned by this Studio HTTP server."""
     if isinstance(studio_cfg, dict) and studio_cfg.get("id"):
         aid = str(studio_cfg["id"]).strip()
-        mgr = str(studio_cfg.get("manager") or ("convoy" if aid == "expo-ui" else "app")).strip()
+        mgr = str(studio_cfg.get("manager") or "app").strip()
         disp = str(studio_cfg.get("displayName") or aid).strip()
         return mgr, aid, disp
 
@@ -120,15 +120,15 @@ def _resolve_studio_scope_for_handler(handler, studio_cfg: dict | None = None) -
         if port in (8445, 8082) and offline_id and offline_id in apps:
             c = apps[offline_id]
             aid = str(c["id"])
-            return str(c.get("manager") or ("convoy" if aid == "expo-ui" else "app")), aid, str(c.get("displayName") or aid)
+            return str(c.get("manager") or "app"), aid, str(c.get("displayName") or aid)
         for c in apps.values():
             if port in (int(c.get("httpsPort") or -1), int(c.get("httpPort") or -1)):
                 aid = str(c["id"])
-                return str(c.get("manager") or ("convoy" if aid == "expo-ui" else "app")), aid, str(c.get("displayName") or aid)
+                return str(c.get("manager") or "app"), aid, str(c.get("displayName") or aid)
     except Exception:
         pass
 
-    return "convoy", "expo-ui", "Relofy (expo-ui)"
+    return "app", "", "Studio"
 
 
 def handle_gemini_http_route(handler, method: str, parsed, qs: dict, render_png_fn, studio_cfg: dict | None = None) -> bool:
@@ -1158,26 +1158,9 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
           window.__obsidianBeautifiedV52 = true;
 
           var CENTRAL_PROXY_BASE = location.origin;
-          var PORT_TO_APP_ID = {
-            8445: 'expo-ui', 8082: 'expo-ui',
-            8451: 'hextech-shield-tv-dev', 8091: 'hextech-shield-tv-dev',
-            8452: 'orchestrator_android', 8092: 'orchestrator_android',
-            8453: 'flashcards', 8093: 'flashcards',
-            8454: 'hextech_android', 8094: 'hextech_android',
-            8455: 'vsc_ide', 8095: 'vsc_ide',
-            8456: 'figcraft_android', 8096: 'figcraft_android'
-          };
-          var DETECTED_APP_ID = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : (PORT_TO_APP_ID[Number(location.port) || 8445] || 'expo-ui');
-          var APP_META_BY_ID = {
-            'expo-ui': { manager: 'convoy', id: 'expo-ui', label: 'Relofy' },
-            'hextech-shield-tv-dev': { manager: 'app', id: 'hextech-shield-tv-dev', label: 'Hextech Shield TV Dev' },
-            'hextech-shield-tv': { manager: 'app', id: 'hextech-shield-tv-dev', label: 'Hextech Shield TV Dev' },
-            'orchestrator_android': { manager: 'app', id: 'orchestrator_android', label: 'Master Orchestrator' },
-            'flashcards': { manager: 'app', id: 'flashcards', label: 'Flashcards' },
-            'hextech_android': { manager: 'app', id: 'hextech_android', label: 'Hextech Stream' },
-            'vsc_ide': { manager: 'app', id: 'vsc_ide', label: 'BYOS Studio' },
-            'figcraft_android': { manager: 'app', id: 'figcraft_android', label: 'Craftlas' }
-          };
+          var PORT_TO_APP_ID = (function(){var A=window.FC_APPS||{},m={};Object.keys(A).forEach(function(k){(A[k].ports||[]).forEach(function(p){m[p]=k;});});return m;})();   // from the apps settings (window.FC_APPS), not hard-coded
+          var DETECTED_APP_ID = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : (PORT_TO_APP_ID[Number(location.port)] || '');
+          var APP_META_BY_ID = window.FC_APPS || {};
           var SCOPED_META = APP_META_BY_ID[DETECTED_APP_ID] || { manager: 'app', id: DETECTED_APP_ID, label: DETECTED_APP_ID };
           var SCOPED_KEY = SCOPED_META.manager + ':' + SCOPED_META.id;
           var IS_SELF_FIGCRAFT = DETECTED_APP_ID === 'figcraft_android';
@@ -2667,7 +2650,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 actions += '<button type="button" onclick="window.restartTargetApplication(\'' + DETECTED_APP_ID + '\', \'service\', this)" style="height:28px;padding:0 11px;border-radius:7px;border:1px solid #f59e0b;background:rgba(245,158,11,0.22);color:#fef08a;font-size:11.5px;font-weight:700;cursor:pointer;">↻ Restart Server</button>';
               }
               if (needApkUpdate && apk && apk.apkDownloadUrl) {
-                if (apk.packageId === 'com.hextech.figcraft' && typeof triggerApkDownloadOrUpdate === 'function') {
+                if (DETECTED_APP_ID === 'figcraft_android' && typeof triggerApkDownloadOrUpdate === 'function') {
                   actions += '<button type="button" onclick="triggerApkDownloadOrUpdate()" style="height:28px;padding:0 11px;border-radius:7px;border:1px solid #34d399;background:rgba(16,185,129,0.20);color:#a7f3d0;font-size:11.5px;font-weight:700;cursor:pointer;">⬇ Install APK v' + escSafe(apk.serverVersionName) + '</button>';
                 } else {
                   actions += '<a href="' + escSafe(apk.apkDownloadUrl) + '" style="height:28px;padding:0 11px;border-radius:7px;border:1px solid #34d399;background:rgba(16,185,129,0.20);color:#a7f3d0;font-size:11.5px;font-weight:700;text-decoration:none;display:inline-flex;align-items:center;">⬇ Update APK</a>';
@@ -2708,8 +2691,8 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var cntEl = document.getElementById('appsSwitchCount');
               if (cntEl) cntEl.textContent = items.length + ' Studios';
               items.sort(function(a, b) {
-                if (a.id === 'expo-ui') return -1;
-                if (b.id === 'expo-ui') return 1;
+                if (a.pinned && !b.pinned) return -1;
+                if (b.pinned && !a.pinned) return 1;
                 if (a.id === 'figcraft_android') return -1;
                 if (b.id === 'figcraft_android') return 1;
                 return String(a.displayName || '').localeCompare(String(b.displayName || ''));
@@ -3353,7 +3336,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               if (gSend) gSend.disabled = true;
               var gBox = document.getElementById('gemMessages');
               if (gBox) {
-                gBox.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="http://aminra.xyz:8780/ai/master/orchestrator" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>';
+                gBox.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="' + (window.FC_HUB_URL || '#') + '" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>';
               }
               window.openGeminiWithContext = function() {
                 if (typeof showStudioToast === 'function') {
@@ -5481,7 +5464,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               var box = document.getElementById('gemMessages');
               if (!box) return;
               if (IS_SELF_FIGCRAFT) {
-                box.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="http://aminra.xyz:8780/ai/master/orchestrator" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>';
+                box.innerHTML = '<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications\' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="' + (window.FC_HUB_URL || '#') + '" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>';
                 window.syncGemRunStatusUi();
                 return;
               }
@@ -6667,7 +6650,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
-                    appId: DETECTED_APP_ID === 'hextech-shield-tv' ? 'hextech-shield-tv-dev' : DETECTED_APP_ID,
+                    appId: DETECTED_APP_ID,
                     studioPort: curPort,
                     op: 'reparent',
                     fromIds: regState.fromItems.map(function(x) { return x.id; }),
@@ -6696,7 +6679,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
               if (!regState.fromItems.length) return;
               var ids = regState.fromItems.map(function(x) { return x.id; });
               var payload = {
-                appId: DETECTED_APP_ID === 'hextech-shield-tv' ? 'hextech-shield-tv-dev' : DETECTED_APP_ID,
+                appId: DETECTED_APP_ID,
                 studioPort: Number(location.port) || 8445,
                 op: 'batch_set',
                 nodeIds: ids,
@@ -11787,7 +11770,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
-                    appId: DETECTED_APP_ID === 'hextech-shield-tv' ? 'hextech-shield-tv-dev' : DETECTED_APP_ID,
+                    appId: DETECTED_APP_ID,
                     studioPort: Number(location.port) || 8445,
                     op: 'resize_node',
                     nodeId: st.node.id,
@@ -14024,7 +14007,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
 
             function toast(m, v) { if (typeof showStudioToast === 'function') showStudioToast(m, v || 'info'); }
 
-            function appId() { return DETECTED_APP_ID === 'hextech-shield-tv' ? 'hextech-shield-tv-dev' : DETECTED_APP_ID; }
+            function appId() { return DETECTED_APP_ID; }
 
             async function mutate(payload, okMsg) {
 
@@ -14427,7 +14410,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 showStudioToast('🛠 Sent "' + nm + '" to Workbench', 'success');
               }
               try {
-                var effAppId = (typeof DETECTED_APP_ID !== 'undefined' && DETECTED_APP_ID === 'hextech-shield-tv') ? 'hextech-shield-tv-dev' : (typeof DETECTED_APP_ID !== 'undefined' ? DETECTED_APP_ID : '');
+                var effAppId = (typeof DETECTED_APP_ID !== 'undefined' ? DETECTED_APP_ID : '');
                 var res = await fetch(CENTRAL_PROXY_BASE + '/api/proto/mutate', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -16042,10 +16025,21 @@ def build_studio_html(cfg: dict) -> str:
     figcraft_dl = f"{DOWNLOAD_HTTPS_BASE}/{slug}-complete-wireframe.figcraft"
     pdf_dl = f"{DOWNLOAD_HTTPS_BASE}/{slug}-complete-wireframes.pdf?inline=1"
     fw_label = html.escape(cfg.get("frameworkLabel", "Application Wireframes"))
-    studio_app_id_js = json.dumps(cfg.get("id", "expo-ui"))
-    studio_app_mgr_js = json.dumps(cfg.get("manager") or ("convoy" if cfg.get("id") == "expo-ui" else "app"))
+    studio_app_id_js = json.dumps(cfg.get("id", ""))
+    studio_app_mgr_js = json.dumps(cfg.get("manager") or "app")
+    try:
+        _apps_all = (json.loads(MANIFEST_PATH.read_text("utf-8")).get("apps") or {})
+    except Exception:
+        _apps_all = {}
+    fc_apps_js = json.dumps({k: {"id": k, "manager": v.get("manager") or "app", "label": v.get("displayName") or k,
+                                 "ports": [p for p in (v.get("httpsPort"), v.get("httpPort")) if p],
+                                 "pinned": bool(v.get("pinned"))} for k, v in _apps_all.items()}).replace("</", "<\\/")
     studio_app_disp_js = json.dumps(cfg.get("displayName", "Current Studio"))
-    studio_app_dir_js = json.dumps(cfg.get("directory", "/root/projects/expo-ui"))
+    studio_app_dir_js = json.dumps(cfg.get("directory", ""))
+    try:
+        fc_hub_js = json.dumps(json.loads(MANIFEST_PATH.read_text("utf-8")).get("hubUrl") or "")
+    except Exception:
+        fc_hub_js = '""'
 
     return f"""<!doctype html>
 <html lang="en" class="dark">
@@ -16053,6 +16047,7 @@ def build_studio_html(cfg: dict) -> str:
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"/>
   <title>{title} · Developer Canvas &amp; Preview Workspace</title>
+  <script>window.FC_APPS = {fc_apps_js}; window.FC_HUB_URL = {fc_hub_js};</script>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
@@ -17670,7 +17665,7 @@ def build_studio_html(cfg: dict) -> str:
       <div class="web-status-pill" id="webBottomStatusPill">
         <button type="button" class="status-pill-btn" style="color:#34d399;" onclick="openHeaderAppsMenu(event)">
           <span class="apps-ring-dot" style="background:rgba(52,211,153,0.2);"></span>
-          <span id="webStatusStudioName">Relofy</span>
+          <span id="webStatusStudioName">Studio</span>
         </button>
       </div>
 
@@ -19551,10 +19546,10 @@ def build_studio_html(cfg: dict) -> str:
           box.innerHTML = `<div class="menu-item" style="color:#64748b;">No target applications</div>`;
           return;
         }}
-        // Keep Relofy first, then Craftlas, then others
+        // Pinned apps first (setting: "pinned": true), then the rest
         items.sort((a, b) => {{
-          if (a.id === "expo-ui") return -1;
-          if (b.id === "expo-ui") return 1;
+          if (a.pinned && !b.pinned) return -1;
+          if (b.pinned && !a.pinned) return 1;
           if (a.id === "figcraft_android") return -1;
           if (b.id === "figcraft_android") return 1;
           return String(a.displayName || "").localeCompare(String(b.displayName || ""));
@@ -20427,7 +20422,7 @@ def build_studio_html(cfg: dict) -> str:
       const box = document.getElementById("gemMessages");
       if (!box) return;
       if (IS_SELF_FIGCRAFT_STUDIO) {{
-        box.innerHTML = `<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="http://aminra.xyz:8780/ai/master/orchestrator" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>`;
+        box.innerHTML = `<div class="iso-empty-card" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">🔒 <b>Craftlas Self-Protection</b><br/><br/>Craftlas modifies other applications' layouts, not its own. Use the <b>Master Orchestrator</b> conversation (<a href="${{window.FC_HUB_URL || '#'}}" target="_blank" style="color:#38bdf8;">:8780/ai/master/orchestrator</a>) to modify Craftlas.</div>`;
         syncGemRunStatusUi();
         return;
       }}
@@ -20878,7 +20873,7 @@ def build_studio_html(cfg: dict) -> str:
     // =========================================================================
     // Built-In Interactive Console, Git Branch Inspector & Termux Auto-SSH
     // =========================================================================
-    let consoleCwd = STUDIO_APP_DIR || "/root/projects/expo-ui";
+    let consoleCwd = STUDIO_APP_DIR || "/root";
     let latestGitState = null;
     let consoleHistory = [];
     let consoleHistIdx = -1;

@@ -45,88 +45,22 @@ OUTPUT_DIR = Path("/root/output")
 FIGCRAFT_PUB_DIR = OUTPUT_DIR / "figcraft"
 SVCMON_DATA_DIR = Path("/root/service-monitor/data")
 AGY_DIR = Path("/root/.gemini/antigravity-cli")
-FLASHCARDS_DB = Path("/root/flashcards/flashcards.db")
+
 
 # Canonical live APK deployment map for 1-tap archive & rollback
-APK_TARGETS: dict[str, dict] = {
-    "orchestrator_android": {
-        "displayName": "Master Orchestrator",
-        "packageId": "com.hextech.orchestrator",
-        "projectDir": "/root/projects/orchestrator_android",
-        "primaryApk": "/root/output/MasterOrchestrator.apk",
-        "mirrorApks": [
-            "/root/projects/orchestrator_android/MasterOrchestrator.apk",
-        ],
-        "fallbackCandidates": [
-            "/root/projects/orchestrator_android/app/build/outputs/apk/release/app-release.apk",
-            "/root/projects/orchestrator_android/app/build/outputs/apk/debug/app-debug.apk",
-        ],
-    },
-    "figcraft_android": {
-        "displayName": "FigCraft Studio",
-        "packageId": "com.hextech.figcraft",
-        "projectDir": "/root/projects/figcraft_android",
-        "primaryApk": "/root/output/FigCraftStudio.apk",
-        "mirrorApks": [
-            "/root/projects/figcraft_android/FigCraftStudio.apk",
-        ],
-        "versionJson": "/root/output/figcraft-studio-version.json",
-        "fallbackCandidates": [
-            "/root/projects/figcraft_android/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-    "hextech-shield-tv-dev": {
-        "displayName": "Hextech Shield TV Dev",
-        "packageId": "com.hextech.shield.iptv.dev",
-        "projectDir": "/root/projects/hextech-shield-tv-dev",
-        "primaryApk": "/root/output/HextechShieldTV-Dev.apk",
-        "mirrorApks": [
-            "/root/output/figcraft/HextechShieldTV-Dev.apk",
-            "/var/www/shield-dev/HextechShieldTV-Dev.apk",
-        ],
-        "versionJson": "/root/output/hextech_shield_dev_version.json",
-        "renderShieldPortal": True,
-        "fallbackCandidates": [
-            "/root/projects/hextech-shield-tv-dev/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-    "hextech-shield-tv": {
-        "displayName": "Hextech Shield TV (Master)",
-        "packageId": "com.hextech.shield.iptv",
-        "projectDir": "/root/hextech-shield-tv",
-        "primaryApk": "/root/output/HextechShieldTV.apk",
-        "mirrorApks": [],
-        "versionJson": "/root/output/hextech_shield_version.json",
-        "renderShieldPortal": True,
-        "fallbackCandidates": [
-            "/root/hextech-shield-tv/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-    "hextech_android": {
-        "displayName": "Hextech Stream",
-        "packageId": "com.hextech.stream",
-        "projectDir": "/root/projects/hextech_android",
-        "primaryApk": "/root/output/HextechStream.apk",
-        "mirrorApks": [
-            "/root/projects/hextech_android/HextechStream.apk",
-        ],
-        "fallbackCandidates": [
-            "/root/projects/hextech_android/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-    "vsc_ide": {
-        "displayName": "BYOS Studio",
-        "packageId": "com.hextech.vscide",
-        "projectDir": "/root/projects/vsc_ide",
-        "primaryApk": "/root/output/BYOSStudio.apk",
-        "mirrorApks": [
-            "/root/output/CodeServerApp.apk",
-        ],
-        "fallbackCandidates": [
-            "/root/projects/vsc_ide/app/build/outputs/apk/release/app-release.apk",
-        ],
-    },
-}
+
+def _local_settings() -> dict:
+    """Per-server app details (services, APK paths) live in apps_runtime.local.json next to this file (untracked)."""
+    import json as _j
+    from pathlib import Path as _P
+    f = _P(__file__).with_name("apps_runtime.local.json")
+    try:
+        return _j.loads(f.read_text("utf-8"))
+    except Exception:
+        return {}
+
+
+APK_TARGETS: dict[str, dict] = _local_settings().get("apkTargets", {})   # local settings, not code
 
 
 def now_iso() -> str:
@@ -337,10 +271,11 @@ def create_snapshot(reason: str = "manual", label: str = "", keep: int = 30) -> 
                     if wf_item.is_file() and wf_item.suffix.lower() in (".figcraft", ".json", ".md", ".py"):
                         shutil.copy2(wf_item, app_wf_dst / wf_item.name)
 
-        # 4. Application SQLite Databases (Flashcards Leitner DB + Hextech non-secret state)
+        # 4. Application SQLite databases listed in local settings ("databases": [{"name", "path"}])
         db_dst = stage / "app_databases"
-        if _sqlite_safe_backup(FLASHCARDS_DB, db_dst / "flashcards" / "flashcards.db"):
-            counts["sqliteDbs"] += 1
+        for _db in _local_settings().get("databases", []):
+            if _sqlite_safe_backup(Path(_db["path"]), db_dst / _db["name"] / Path(_db["path"]).name):
+                counts["sqliteDbs"] += 1
 
         meta = {
             "id": snap_id,
@@ -470,10 +405,12 @@ def restore_snapshot(snapshot_id: str, scope: str = "wireframes") -> dict:
                 restored_items.append("antigravity/brain/*")
 
         if scope == "full":
-            fc_db_src = stage / "app_databases" / "flashcards" / "flashcards.db"
-            if fc_db_src.is_file() and FLASHCARDS_DB.parent.is_dir():
-                _sqlite_safe_backup(fc_db_src, FLASHCARDS_DB)
-                restored_items.append("/root/flashcards/flashcards.db")
+            for _db in _local_settings().get("databases", []):
+                _dst = Path(_db["path"])
+                _src = stage / "app_databases" / _db["name"] / _dst.name
+                if _src.is_file() and _dst.parent.is_dir():
+                    _sqlite_safe_backup(_src, _dst)
+                    restored_items.append(str(_dst))
 
     return {
         "ok": True,
@@ -633,8 +570,8 @@ def rollback_apk(app_id: str, release_id: str) -> dict:
         vj["notes"] = f"[Rolled back via APK Vault] {chosen.get('notes') or chosen.get('filename')}"
         _safe_write_json(vj_path, vj)
 
-    if target.get("renderShieldPortal") and Path("/usr/local/bin/shield-tv-ctl").is_file():
-        subprocess.run(["/usr/local/bin/shield-tv-ctl", "render-portal"], check=False, timeout=10)
+    if target.get("postRestoreCommand"):                     # e.g. re-render a download portal (local settings)
+        subprocess.run(list(target["postRestoreCommand"]), check=False, timeout=10)
 
     return {
         "ok": True,

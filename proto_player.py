@@ -339,14 +339,12 @@ def _mcp_call_json(mcp_port: int, tool_name: str, arguments: dict):
 def _resolve_target_app(app_id: str, studio_port: int) -> dict:
     manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
     apps = manifest.get("apps") or {}
-    if app_id == "hextech-shield-tv" and "hextech-shield-tv-dev" in apps:
-        return apps["hextech-shield-tv-dev"]
     if app_id and app_id in apps:
         return apps[app_id]
     for cfg in apps.values():
         if studio_port and studio_port in (cfg.get("httpsPort"), cfg.get("httpPort")):
             return cfg
-    return apps.get("expo-ui") or next(iter(apps.values()))
+    return next((a for a in apps.values() if a.get("pinned")), None) or next(iter(apps.values()))
 
 
 def _find_doc_id(mcp_port: int, doc_substr: str) -> int:
@@ -868,18 +866,9 @@ PROTO_PLAYER_JS = r"""(function(){
   window.__figcraftProtoPlayerV28 = true;
 
   var PROXY_BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
-  var PORT_MAP = {
-    8445: 'expo-ui', 8082: 'expo-ui',
-    8451: 'hextech-shield-tv-dev', 8091: 'hextech-shield-tv-dev',
-    8452: 'orchestrator_android', 8092: 'orchestrator_android',
-    8453: 'flashcards', 8093: 'flashcards',
-    8454: 'hextech_android', 8094: 'hextech_android',
-    8455: 'vsc_ide', 8095: 'vsc_ide',
-    8456: 'figcraft_android', 8096: 'figcraft_android'
-  };
+  var PORT_MAP = (function(){var A=window.FC_APPS||{},m={};Object.keys(A).forEach(function(k){(A[k].ports||[]).forEach(function(p){m[p]=k;});});return m;})();
   var CUR_PORT = Number(location.port) || 8445;
-  var CUR_APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : (PORT_MAP[CUR_PORT] || 'expo-ui');
-  if (CUR_APP === 'hextech-shield-tv') CUR_APP = 'hextech-shield-tv-dev';
+  var CUR_APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : (PORT_MAP[CUR_PORT] || '');
   var IS_SELF_FC = CUR_APP === 'figcraft_android';
 
   ['proto-player-css-v13', 'proto-player-css-v14', 'proto-player-css-v15', 'proto-player-css-v16', 'proto-player-css-v17', 'proto-player-css-v18', 'proto-player-css-v19', 'proto-player-css-v20', 'proto-player-css-v21'].forEach(function(cid) {
@@ -5306,8 +5295,8 @@ PROTO_PLAYER_JS = r"""(function(){
   };
 
   function getAppCodebaseFolderHint() {
-    if (CUR_APP === 'expo-ui') return 'assets/generated/<slug>.png';
-    if (CUR_APP === 'flashcards') return 'static/generated/<slug>.png';
+    var _ad = (window.FC_APPS && window.FC_APPS[CUR_APP] && window.FC_APPS[CUR_APP].assetDir) || '';
+    if (_ad) return _ad.replace(/\/$/, '') + '/<slug>.png';
     return 'app/src/main/res/drawable-nodpi/<slug>.png';
   }
 
@@ -5437,12 +5426,12 @@ PROTO_PLAYER_JS = r"""(function(){
 
         '<div>' +
           '<div style="font-size:11px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">Visual Prompt</div>' +
-          '<textarea id="fcaPromptInp" class="fca-ta" placeholder="e.g. Glowing hextech arcane shield emblem on obsidian glass, neon cyan &amp; gold accents..."' + dis + ' oninput="window.syncFcAiInputs()">' + esc(aiAssetState.prompt) + '</textarea>' +
+          '<textarea id="fcaPromptInp" class="fca-ta" placeholder="e.g. A glowing emblem on dark glass, cyan &amp; gold accents..."' + dis + ' oninput="window.syncFcAiInputs()">' + esc(aiAssetState.prompt) + '</textarea>' +
         '</div>' +
 
         '<div>' +
           '<div style="font-size:11px;font-weight:700;color:#cbd5e1;margin-bottom:4px;">Asset Resource Slug <span style="font-weight:400;color:#64748b;">(optional · auto-named if blank)</span></div>' +
-          '<input type="text" id="fcaSlugInp" class="fca-inp" value="' + esc(aiAssetState.assetName) + '" placeholder="e.g. ic_hextech_hero_shield"' + dis + ' oninput="window.syncFcAiInputs()" />' +
+          '<input type="text" id="fcaSlugInp" class="fca-inp" value="' + esc(aiAssetState.assetName) + '" placeholder="e.g. ic_hero_emblem"' + dis + ' oninput="window.syncFcAiInputs()" />' +
         '</div>' +
 
         '<div style="display:flex;flex-direction:column;gap:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);border-radius:10px;padding:9px 10px;">' +
@@ -8202,7 +8191,7 @@ def handle_proto_http_route(handler, method: str, parsed, qs: dict) -> bool:
 
             iso_snap_id = int(data.get("isolateRootId") or 0)
 
-            eff_app_id = str(cfg.get("id") or app_id or "expo-ui")
+            eff_app_id = str(cfg.get("id") or app_id or "")
 
             if op == "send_to_workbench":
                 raw_ids = data.get("nodeIds") or []

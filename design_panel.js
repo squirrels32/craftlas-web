@@ -123,8 +123,7 @@
   if (window.__fcDesignPanelV58) return;
   window.__fcDesignPanelV58 = true;
 
-  var APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : 'expo-ui';
-  if (APP === 'hextech-shield-tv') APP = 'hextech-shield-tv-dev';
+  var APP = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) ? STUDIO_APP_ID : '';
   var PORT = Number(location.port) || 8445;
   var BASE = location.protocol + '//' + location.hostname + ':' + (location.protocol === 'http:' ? (window.FC_PROXY_HTTP_PORT || 8082) : (window.FC_PROXY_HTTPS_PORT || 8445));
   var READONLY = APP === 'figcraft_android'; // Craftlas never edits its own layouts

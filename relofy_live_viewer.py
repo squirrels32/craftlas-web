@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """
-Persistent Interactive FigCraft Live Session Studio (Relofy / expo-ui)
-  - HTTPS: https://aminra.xyz:8445/
-  - HTTP:  http://152.53.242.150:8082/
-
-Attached to the persistent FigCraft MCP engine (http://127.0.0.1:8788/mcp)
-hosting "Relofy — Complete Application Wireframes" (live session on 152.53.242.150:47900).
+Central Studio proxy (Play bundles/renders for every app Studio) + the Studio of the app named by the
+"proxyAppId" setting in apps_manifest.json (default: the first pinned app).
+  - HTTPS: https://<hostDomain>:8445/   - HTTP: http://<hostIp>:8082/
+Attached to the persistent MCP engine at http://127.0.0.1:8788/mcp.
 Shares the Fold 8 Multi-Touch + Component Isolation + Zero-Clutter HUD UI with
 `/opt/figcraft-mcp/app_wireframe_runtime.py` while keeping `figcraft-mcp.service` untouched.
 """
@@ -23,7 +21,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, "/opt/figcraft-mcp")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_wireframe_runtime import (  # noqa: E402
     MANIFEST_PATH,
     TREE_INSPECT_FIELDS,
@@ -40,11 +38,7 @@ MCP_URL = "http://127.0.0.1:8788/mcp"
 DOC_TARGET_SUBSTR = "Complete Application Wireframes"
 EVENTS_LOG = Path("/tmp/figcraft_live_events.json")
 FRAME_INDEX_PATH = Path("/root/output/figcraft/frame-index.json")
-TRANSITIONS_MD_PATH = Path("/root/projects/expo-ui/wireframes/TRANSITIONS.md")
-PROJECT_FIGCRAFT = Path("/root/projects/expo-ui/wireframes/relofy-complete-wireframe.figcraft")
-PUBLIC_FIGCRAFT = Path("/root/output/figcraft/relofy-complete-wireframe.figcraft")
-TLS_CERT = "/etc/letsencrypt/live/aminra.xyz/fullchain.pem"
-TLS_KEY = "/etc/letsencrypt/live/aminra.xyz/privkey.pem"
+from host_config import TLS_CERT, TLS_KEY, HOST_DOMAIN, HOST_IP  # noqa: E402
 HTTPS_PORT = int(os.environ.get("FIGCRAFT_LIVE_HTTPS_PORT", "8445"))
 HTTP_PORT = int(os.environ.get("FIGCRAFT_LIVE_HTTP_PORT", "8082"))
 
@@ -59,25 +53,29 @@ _iso_png_cache: dict[str, bytes] = {}
 _cached_bounds: dict = {"minX": 0, "minY": 0, "width": 1, "height": 1}
 
 
-def load_relofy_cfg() -> dict:
+def load_proxy_cfg() -> dict:
+    """The app this proxy also hosts a Studio for: setting "proxyAppId", else the first pinned app, else the first app."""
     try:
         manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
-        cfg = (manifest.get("apps") or {}).get("expo-ui")
+        apps = manifest.get("apps") or {}
+        cfg = apps.get(manifest.get("proxyAppId") or "") or next((a for a in apps.values() if a.get("pinned")), None) \
+            or next(iter(apps.values()), None)
         if cfg:
             return cfg
     except Exception:
         pass
-    return {
-        "id": "expo-ui",
-        "slug": "relofy",
-        "displayName": "Relofy (expo-ui)",
-        "documentName": "Relofy — Complete Application Wireframes",
-        "collabPort": 47900,
-        "frameworkLabel": "Expo SDK 54 · React Native 0.81",
-    }
+    return {"id": "", "slug": "studio", "displayName": "Studio", "documentName": "Complete Application Wireframes",
+            "collabPort": 47900, "frameworkLabel": "Application Wireframes", "directory": "/root"}
 
 
-STUDIO_HTML_BYTES = build_studio_html(load_relofy_cfg()).encode("utf-8")
+_PCFG = load_proxy_cfg()
+_PDIR = str(_PCFG.get("directory") or "/root")
+TRANSITIONS_MD_PATH = Path(_PDIR) / "wireframes" / "TRANSITIONS.md"
+PROJECT_FIGCRAFT = Path(_PDIR) / "wireframes" / f"{_PCFG.get('slug') or 'studio'}-complete-wireframe.figcraft"
+PUBLIC_FIGCRAFT = Path("/root/output/figcraft") / f"{_PCFG.get('slug') or 'studio'}-complete-wireframe.figcraft"
+
+
+STUDIO_HTML_BYTES = build_studio_html(load_proxy_cfg()).encode("utf-8")
 
 
 def mcp_call(name: str, arguments: dict | None = None):
@@ -218,10 +216,10 @@ def read_live_state(force: bool = False) -> dict:
     st = {
         "ok": True,
         "building": False,
-        "appId": "expo-ui",
-        "displayName": "Relofy (expo-ui)",
+        "appId": _PCFG.get("id") or "",
+        "displayName": _PCFG.get("displayName") or "Studio",
         "documentId": doc_id,
-        "documentName": insp.get("name") or "Relofy — Complete Application Wireframes",
+        "documentName": insp.get("name") or _PCFG.get("documentName") or "Complete Application Wireframes",
         "currentPage": active_page_id,
         "pages": pages_cmd,
         "pageTree": page_children,
@@ -234,7 +232,7 @@ def read_live_state(force: bool = False) -> dict:
         "undoCount": len(undo_list),
         "collab": {
             "status": peers.get("status"),
-            "address": peers.get("address") or "152.53.242.150:47900",
+            "address": peers.get("address") or f"{HOST_IP}:{_PCFG.get('collabPort') or 47900}",
             "editCode": (peers.get("share") or {}).get("editCode") or peers.get("code"),
             "viewCode": (peers.get("share") or {}).get("viewCode"),
             "editLink": (peers.get("share") or {}).get("editLink") or peers.get("link"),
@@ -313,7 +311,7 @@ class LiveViewerHandler(http.server.BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
-        if handle_console_http_route(self, "OPTIONS", parsed, qs, "/root/projects/expo-ui"):
+        if handle_console_http_route(self, "OPTIONS", parsed, qs, _PDIR):
             return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -330,18 +328,18 @@ class LiveViewerHandler(http.server.BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         if handle_gemini_http_route(self, "GET", parsed, qs, render_live_png):
             return
-        if handle_console_http_route(self, "GET", parsed, qs, "/root/projects/expo-ui"):
+        if handle_console_http_route(self, "GET", parsed, qs, _PDIR):
             return
         if parsed.path in ("/", "/index.html"):
-            self._send_bytes(200, "text/html; charset=utf-8", build_studio_html(load_relofy_cfg()).encode("utf-8"))
+            self._send_bytes(200, "text/html; charset=utf-8", build_studio_html(load_proxy_cfg()).encode("utf-8"))
             return
         if parsed.path == "/transitions":
             md = TRANSITIONS_MD_PATH.read_text("utf-8") if TRANSITIONS_MD_PATH.exists() else "# Transitions Guide"
             page = (
-                "<!doctype html><html><head><meta charset='utf-8'/><title>Relofy Transitions Guide</title>"
+                "<!doctype html><html><head><meta charset='utf-8'/><title>Transitions Guide</title>"
                 "<style>body{background:#12151a;color:#e8eaed;font-family:Inter,system-ui,sans-serif;max-width:1080px;margin:0 auto;padding:32px;line-height:1.55}"
                 "pre{background:#1b2029;border:1px solid #2e3646;padding:18px;border-radius:10px;white-space:pre-wrap;font-size:13px}</style></head>"
-                f"<body><h2 style='color:#ffd33d;margin-top:0'>Relofy — Complete Screen &amp; Button Transitions Reference</h2><pre>{html.escape(md)}</pre></body></html>"
+                f"<body><h2 style='color:#ffd33d;margin-top:0'>Complete Screen &amp; Button Transitions Reference</h2><pre>{html.escape(md)}</pre></body></html>"
             )
             self._send_bytes(200, "text/html; charset=utf-8", page.encode("utf-8"))
             return
@@ -391,7 +389,7 @@ class LiveViewerHandler(http.server.BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         if handle_gemini_http_route(self, "POST", parsed, qs, render_live_png):
             return
-        if handle_console_http_route(self, "POST", parsed, qs, "/root/projects/expo-ui"):
+        if handle_console_http_route(self, "POST", parsed, qs, _PDIR):
             if parsed.path in ("/api/viewport/apply", "/api/proto/mutate"):
                 _state_cache_ts = 0.0
                 _cached_png_rev = ""
@@ -453,7 +451,7 @@ def main() -> None:
         ctx.load_cert_chain(certfile=TLS_CERT, keyfile=TLS_KEY)
         https_srv.socket = ctx.wrap_socket(https_srv.socket, server_side=True)
         threading.Thread(target=https_srv.serve_forever, daemon=True).start()
-        sys.stderr.write(f"[figcraft-live] HTTPS listening on https://aminra.xyz:{HTTPS_PORT}/\n")
+        sys.stderr.write(f"[figcraft-live] HTTPS listening on https://{HOST_DOMAIN}:{HTTPS_PORT}/\n")
 
     while True:
         time.sleep(3600)

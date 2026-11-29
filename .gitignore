@@ -17,3 +17,4 @@ apps_manifest.dev.json
 
 # your apps and server identity are local data, not code (see apps_manifest.example.json)
 apps_manifest.json
+apps_runtime.local.json

@@ -246,7 +246,7 @@ class DownloadRequestHandler(http.server.BaseHTTPRequestHandler):
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>Relofy — FigCraft Wireframes</title>
+  <title>Craftlas — Wireframes</title>
   <style>
     body {{ margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #1e2228; color: #f4f4f6; padding: 32px 20px; }}
     .wrap {{ max-width: 960px; margin: 0 auto; }}
@@ -265,7 +265,7 @@ class DownloadRequestHandler(http.server.BaseHTTPRequestHandler):
 </head>
 <body>
   <div class="wrap">
-    <h1>Relofy Application Wireframes (FigCraft)</h1>
+    <h1>Application Wireframes</h1>
     <p class="sub">Generated via FigCraft v0.18.1 MCP Server &middot; Native <code>.figcraft</code> archive + PDF &amp; PNG exports</p>
     {''.join(rows) if rows else '<p>No files generated yet.</p>'}
     {'<h2>Canvas Page Previews</h2>' + ''.join(previews) if previews else ''}

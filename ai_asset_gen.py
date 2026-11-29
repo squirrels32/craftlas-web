@@ -300,7 +300,7 @@ def _sync_asset_to_app_codebase(cfg: dict, slug: str, png_path: Path) -> dict:
             "framework": "Android Drawable (nodpi)",
         }
 
-    if app_id == "expo-ui" or lang == "react":
+    if lang == "react":
         dest_dir = proj_dir / "assets" / "generated"
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_file = dest_dir / f"{slug}.png"
