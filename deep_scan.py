@@ -187,7 +187,9 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
         name = r["name"]
         meta = screens_meta.get(name, {})
         nodes = r["nodes"]
-        H = max(int(viewport.get("height") or 844), min(int(r.get("scrollHeight") or 0), 2 * int(viewport.get("height") or 844)))
+        VH = int(viewport.get("height") or 844)
+        content_bottom = max([n["y"] + n["h"] for n in nodes] + [int(r.get("scrollHeight") or 0)])
+        H = max(VH, min(content_bottom + 16, 3 * VH))       # scrolling screens grow to show their content (≤ 3 screens)
         W = int(viewport.get("width") or 390)
         roots = convert(name, nodes, W, H)
         full = [n for n in nodes if n["w"] >= W - 2 and n["x"] <= 2 and n["h"] >= 0.6 * int(viewport.get("height") or 844)

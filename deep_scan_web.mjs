@@ -58,9 +58,15 @@ function extract(arg) {
     if (r.width < 1 || r.height < 1 || r.right < 0 || r.left > vw) { return; }
     if (clip && (r.right <= clip.l + 1 || r.left >= clip.r - 1 || r.bottom <= clip.t + 1 || r.top >= clip.b - 1)) return;   // hidden by a clipping parent
     let myClip = clip;
-    if (/(hidden|clip|scroll|auto)/.test(cs.overflowX + cs.overflowY) && el !== document.body && el !== document.documentElement) {
-      myClip = { l: Math.max(clip ? clip.l : -1e9, r.left), r: Math.min(clip ? clip.r : 1e9, r.right),
-                 t: Math.max(clip ? clip.t : -1e9, r.top), b: Math.min(clip ? clip.b : 1e9, r.bottom) };
+    if (el !== document.body && el !== document.documentElement) {
+      // hidden/clip crops both ways; a scroll area crops only across its scroll direction, so content further down a
+      // vertical list (or along a horizontal carousel) is still drawn (the frame grows to fit it)
+      const clipX = /(hidden|clip)/.test(cs.overflowX) || (/(scroll|auto)/.test(cs.overflowY) && !/(scroll|auto)/.test(cs.overflowX) && /(hidden|clip|scroll|auto)/.test(cs.overflowX));
+      const clipY = /(hidden|clip)/.test(cs.overflowY);
+      if (clipX || clipY) {
+        myClip = { l: clipX ? Math.max(clip ? clip.l : -1e9, r.left) : (clip ? clip.l : -1e9), r: clipX ? Math.min(clip ? clip.r : 1e9, r.right) : (clip ? clip.r : 1e9),
+                   t: clipY ? Math.max(clip ? clip.t : -1e9, r.top) : (clip ? clip.t : -1e9), b: clipY ? Math.min(clip ? clip.b : 1e9, r.bottom) : (clip ? clip.b : 1e9) };
+      }
     }
     let ownText = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim();
     let isPlaceholder = false;
@@ -79,7 +85,10 @@ function extract(arg) {
     const sideCol = ['Top', 'Right', 'Bottom', 'Left'][sides.findIndex((v) => v === bw)] || 'Top';
     const bc = bw ? rgbHex(cs['border' + sideCol + 'Color'], opacity) : null;
     const img = el.tagName === 'IMG' || (cs.backgroundImage && cs.backgroundImage !== 'none');
-    const press = !inPress && isPress(el, cs);   // only the outermost tappable element is a hotspot
+    // real controls (buttons, links, tabs) are always hotspots, even inside a tappable card; "pointer cursor only"
+    // elements count only when they aren't already inside a hotspot
+    const semantic = el.tagName === 'A' || el.tagName === 'BUTTON' || ['button', 'link', 'tab', 'switch', 'checkbox', 'radio', 'menuitem'].includes(el.getAttribute('role') || '') || el.hasAttribute('onclick');
+    const press = semantic || (!inPress && isPress(el, cs));
     const radius = parseFloat(cs.borderTopLeftRadius) || 0;
     const shadow = cs.boxShadow && cs.boxShadow !== 'none';
     const draws = ownText || bg || bc || img || press || shadow || el.tagName === 'svg';
@@ -161,7 +170,26 @@ for (const r of job.routes) {
       const loc = page.locator(`[aria-label="${d}"]`).or(page.getByText(d, { exact: true })).first();
       if (await loc.isVisible().catch(() => false)) { await loc.click({ timeout: 3000 }).catch(() => {}); await page.waitForTimeout(500); }
     }
-    const data = await page.evaluate(extract, job.maxNodes || 900);
+    // Full-height capture: screens that scroll inside an inner scroll area are grown to their content height (≤ 3
+    // screens) so everything below the fold renders (lazy lists included), then read and screenshotted in one go.
+    let grown = false;
+    if (job.fullHeight !== false) {
+      const need = await page.evaluate(() => {
+        let extra = 0;
+        document.querySelectorAll('*').forEach((el) => {
+          const cs = getComputedStyle(el);
+          if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 20) extra = Math.max(extra, el.scrollHeight - el.clientHeight);
+        });
+        return Math.max(extra, document.documentElement.scrollHeight - window.innerHeight);
+      }).catch(() => 0);
+      if (need > 20) {
+        const h = Math.min(vp.height * 3, vp.height + need);
+        await page.setViewportSize({ width: vp.width, height: Math.round(h) });
+        await page.waitForTimeout(job.settleMs || 1500);
+        grown = true;
+      }
+    }
+    const data = await page.evaluate(extract, job.maxNodes || 1400);
     // Tap probe: tap each hotspot on a fresh copy of the page and record where it goes (exact navigation targets).
     if (job.probeTaps) {
       const presses = data.nodes.filter((n) => n.press).slice(0, job.maxTaps || 25);
@@ -199,6 +227,9 @@ for (const r of job.routes) {
     if (job.shotsDir) {
       shot = path.join(job.shotsDir, (r.name || 'route').replace(/[^\w.-]+/g, '_') + '.png');
       await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
+    }
+    if (grown) { await page.setViewportSize(vp).catch(() => {}); }
+    if (false) {
     }
     results.push({ ...r, url, finalUrl: data.url, title: data.title, scrollHeight: data.scrollHeight, nodes: data.nodes, shot, ms: Date.now() - t0 });
     fs.writeFileSync(outPath, JSON.stringify({ viewport: vp, baseUrl: job.baseUrl, query: job.query || '', routes: results, partial: true }));   // saved after every screen
