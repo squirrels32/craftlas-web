@@ -179,8 +179,9 @@ def deep_scan(app_id: str, say=lambda *_: None) -> dict:
         if line.startswith(("ok ", "fail ")):
             done += 1
             say("sorting", f"Rendered {done} of {len(routes)} screens ({line.split()[1]})")
-    if proc.wait() != 0 or not op.is_file():
-        raise RuntimeError("The headless crawl failed.")
+    rc = proc.wait()
+    if not op.is_file():
+        raise RuntimeError(f"The headless crawl failed (exit {rc}) before rendering any screen.")
     crawl = json.loads(op.read_text("utf-8"))
     spec = build_spec(crawl, meta, vp)
     (wf / "scan-wireframe.json").write_text(json.dumps(spec, indent=1), "utf-8")

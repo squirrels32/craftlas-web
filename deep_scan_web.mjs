@@ -80,6 +80,7 @@ function extract(maxNodes) {
   return { nodes: out, scrollHeight: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), url: location.href, title: document.title };
 }
 
+process.on('unhandledRejection', (e) => { console.log('warn ' + (e && e.message || e)); });
 const browser = await chromium.launch({ executablePath: findChromium() });
 const vp = job.viewport || { width: 390, height: 844 };
 const page = await browser.newPage({ viewport: vp, deviceScaleFactor: 1 });
@@ -130,11 +131,13 @@ for (const r of job.routes) {
       await page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
     }
     results.push({ ...r, url, finalUrl: data.url, title: data.title, scrollHeight: data.scrollHeight, nodes: data.nodes, shot, ms: Date.now() - t0 });
+    fs.writeFileSync(outPath, JSON.stringify({ viewport: vp, routes: results, partial: true }));   // saved after every screen
     console.log(`ok ${r.route} ${data.nodes.length} nodes ${Date.now() - t0}ms`);
   } catch (e) {
     results.push({ ...r, url, error: String(e && e.message || e) });
     console.log(`fail ${r.route} ${e}`);
   }
 }
-await browser.close();
 fs.writeFileSync(outPath, JSON.stringify({ viewport: vp, routes: results }, null, 0));
+await Promise.race([browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 10000))]);
+process.exit(0);
