@@ -264,7 +264,11 @@ def add_tab_bars(spec: dict, layouts: list, route_to_screen: dict, viewport: dic
     chrome_by_route = chrome_by_route or {}
     for sc in spec["screens"]:
         r = sc.get("route")
-        lay = next((L for L in layouts if any(tb["route"] == r for tb in L["tabs"])), None)
+        # a tab bar belongs to a screen only if the screen's FILE sits in that tab layout's folder (URL matches alone are
+        # wrong when two files share a URL, e.g. app/index.tsx vs app/(tabs)/index.tsx)
+        src = str(sc.get("source") or "")
+        lay = next((L for L in layouts if any(tb["route"] == r for tb in L["tabs"])
+                    and src.startswith(L["file"].rsplit("/", 1)[0] + "/")), None)
         if not lay:
             continue
         ch = chrome_by_route.get(r)
@@ -319,7 +323,10 @@ def deep_scan(app_id: str, say=lambda *_: None, resume=None) -> dict:
     except Exception:
         tab_routes = []
     routes, meta = [], {}
-    for s in draft["screens"]:
+    # Two files can map to the same URL: app/index.tsx and app/(tabs)/index.tsx are both "/". The file NOT inside a
+    # (group) folder is the one the URL shows, so it goes first; the grouped duplicate is then skipped.
+    in_group = lambda sc: bool(re.search(r"/\([^)]+\)", sc.get("route") or ""))
+    for s in sorted(draft["screens"], key=lambda sc: (in_group(sc),)):
         route = re.sub(r"/\([^)]+\)", "", s.get("route") or "") or "/"     # (group) folders are not part of the URL
         u = _route_url(route, params) if route else None
         if not u or "[" in u or any(x["route"] == u for x in routes):
