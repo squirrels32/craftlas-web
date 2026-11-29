@@ -8704,8 +8704,9 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
                 var r = String(raw || '');
                 var al = window.__fcAliases && window.__fcAliases[r];
                 if (al) return al;
+                r = r.split(' · Unreviewed')[0];                   // scan status suffix is not shown in the layer tree
                 if (window.__fcShortOn === false) return r;
-                if (/ · Unreviewed · /.test(r)) return r;          // scanned draft items keep their real name and status
+                if (String(raw || '') !== r) return r;              // scanned draft items keep their real name
                 var m = r.match(/^\s*(\d+(?:\.[A-Za-z]?\d+)?)\s*[·|:\-–]\s*/);
                 var code = m ? m[1] : '';
                 var kind;
