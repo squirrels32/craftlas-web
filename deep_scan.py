@@ -1,0 +1,188 @@
+"""Deep scan (render-first) for apps that run on the web — React Native / Expo first.
+
+Pipeline: routes from the code scanner → headless crawl of the running web build (deep_scan_web.mjs) → DOM boxes,
+texts, colours, pressables → layout spec (scan-wireframe.json) → drawn by apply_spec with prototype links.
+App-agnostic: everything app-specific is in the app's "webPreview" setting:
+  {"url": "http://127.0.0.1:PORT", "query": "mock=1", "startCommand": "npx expo start --web --port PORT",
+   "viewport": {"width": 390, "height": 844}, "dismiss": ["Close …"], "routeParams": {"id": "demo-id"}, "settleMs": 1500}
+Each improvement to RN scanning goes here (and REACT_NATIVE.md), so the automation keeps getting better.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MAX_CHILD_DEPTH = 14
+
+
+def _http_ok(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return r.status < 500
+    except Exception:
+        return False
+
+
+def ensure_web_preview(folder: Path, wp: dict, say) -> str:
+    url = str(wp.get("url") or "").rstrip("/")
+    if not url:
+        raise ValueError('No web preview set for this app (setting "webPreview": {"url", "startCommand", …}).')
+    if _http_ok(url):
+        return url
+    cmd = wp.get("startCommand")
+    if not cmd:
+        raise ValueError(f"The app's web preview ({url}) is not running and no startCommand is set.")
+    say("engine", "Starting the app's web preview")
+    log = folder / "wireframes" / "web-preview.log"
+    subprocess.Popen(["bash", "-lc", f"cd '{folder}' && CI=1 EXPO_NO_TELEMETRY=1 {cmd}"], stdout=open(log, "w"),
+                     stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(90):
+        time.sleep(2)
+        if _http_ok(url):
+            return url
+    raise RuntimeError(f"The web preview did not start at {url} (see {log}).")
+
+
+def _route_url(route: str, params: dict) -> str | None:
+    def sub(m):
+        k = m.group(1).strip(".")
+        return str(params.get(k) or params.get(m.group(0)) or "")
+    out = re.sub(r"\[([^\]]+)\]", sub, route)
+    return None if "//" in out.replace("://", "") or out.endswith("/") and out != "/" and "[" in route and not params else out
+
+
+def _hex(c):
+    return c if isinstance(c, str) and re.match(r"^#[0-9A-F]{6}$", c) else None
+
+
+def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
+    """DOM nodes → nested spec frames. Pressables get unique names and @self / navigate links."""
+    screens, links, n_press = [], [], 0
+    route_to_screen = {m["route"]: name for name, m in screens_meta.items()}
+    for r in crawl.get("routes") or []:
+        if r.get("error") or not r.get("nodes"):
+            continue
+        name = r["name"]
+        meta = screens_meta.get(name, {})
+        nodes = r["nodes"]
+        by_id = {n["id"]: n for n in nodes}
+        kids = {}
+        for n in nodes:
+            kids.setdefault(n["parent"], []).append(n)
+        H = max(int(viewport.get("height") or 844), min(int(r.get("scrollHeight") or 0), 2 * int(viewport.get("height") or 844)))
+        W = int(viewport.get("width") or 390)
+        used = {}
+
+        def uniq(base):
+            used[base] = used.get(base, 0) + 1
+            return base if used[base] == 1 else f"{base} #{used[base]}"
+
+        def label_of(n):
+            txt = n.get("text") or n.get("label") or ""
+            if not txt:
+                for c in kids.get(n["id"], []):
+                    if c.get("text"):
+                        txt = c["text"]; break
+            return re.sub(r"[-]", "", txt).strip()[:40]   # drop icon-font glyphs
+
+        def conv(n, px, py, depth):
+            nonlocal n_press
+            if depth > MAX_CHILD_DEPTH:
+                return None
+            x, y, w, h = n["x"] - px, n["y"] - py, n["w"], n["h"]
+            if n["y"] > H or n["x"] > W:
+                return None
+            ch = [c for c in (conv(k, n["x"], n["y"], depth + 1) for k in kids.get(n["id"], [])) if c]
+            txt = re.sub(r"[-]", "", n.get("text") or "").strip()
+            if n.get("press"):
+                n_press += 1
+                lab = label_of(n) or n.get("testId") or "control"
+                nm = uniq(f"Tap · {lab}")
+                tgt = None
+                href = n.get("href") or ""
+                tap = n.get("tap") or {}
+                if tap.get("result") == "navigate":
+                    tgt = route_to_screen.get(tap.get("path")) or route_to_screen.get((tap.get("path") or "").rstrip("/"))
+                if not tgt and href.startswith("/"):
+                    tgt = route_to_screen.get(href.split("?")[0])
+                links.append({"from": f"{name} › {nm}", "to": tgt or "@self", "action": "navigate",
+                              "probe": tap.get("result") or ("href" if href else "none"), "path": tap.get("path")})
+                node = {"type": "frame", "name": f"{name} › {nm}", "x": x, "y": y, "w": w, "h": h}
+            elif txt and not ch and not n.get("fill") and not n.get("stroke"):
+                return {"type": "text", "name": txt[:40], "x": x, "y": y, "w": w, "h": h, "text": txt,
+                        "fontSize": n.get("fontSize") or 14, "bold": bool(n.get("bold")), "color": _hex(n.get("color")) or "#E5E7EB"}
+            elif n.get("image") and not ch:
+                return {"type": "rect", "name": "image" if not n.get("label") else n["label"][:40], "x": x, "y": y, "w": w, "h": h,
+                        "fill": "#334155", "radius": n.get("radius") or 0}
+            else:
+                node = {"type": "frame", "name": uniq(n.get("testId") or n.get("label") or (txt[:30] if txt else n["tag"])), "x": x, "y": y, "w": w, "h": h}
+            if _hex(n.get("fill")):
+                node["fill"] = n["fill"]
+            if _hex(n.get("stroke")):
+                node["stroke"] = n["stroke"]
+            if n.get("radius"):
+                node["radius"] = n["radius"]
+            if txt and n.get("press") or (txt and (n.get("fill") or n.get("stroke"))):
+                ch.insert(0, {"type": "text", "name": txt[:40], "x": 0, "y": 0, "w": w, "h": h, "text": txt,
+                              "fontSize": n.get("fontSize") or 14, "bold": bool(n.get("bold")), "color": _hex(n.get("color")) or "#E5E7EB"})
+            if ch:
+                node["children"] = ch
+            return node
+
+        roots = [c for c in (conv(n, 0, 0, 0) for n in kids.get(0, [])) if c]
+        bg = next((n.get("fill") for n in nodes if n["w"] >= W - 2 and n["h"] >= 300 and _hex(n.get("fill"))), "#0B0F17")
+        screens.append({"name": name, "source": meta.get("file", ""), "confidence": "high",
+                        "notes": f"Deep scan of the web render of {r.get('finalUrl') or r.get('url')} at {W}×{viewport.get('height')}."
+                                 + (f" Redirected from {r['route']}." if r.get("finalUrl") and r["route"] not in r["finalUrl"] else "")
+                                 + " Check Platform.OS branches and native chrome (tab bar / stack header) against a phone.",
+                        "width": W, "height": H, "fill": bg, "children": roots, "route": r.get("route"), "shot": r.get("shot")})
+    return {"screens": screens, "components": [], "links": links, "notInteractive": [], "deepScan": {"pressables": n_press}}
+
+
+def deep_scan(app_id: str, say=lambda *_: None) -> dict:
+    from repo_import import _linked_folder
+    from repo_scan import scan_react_native
+    cfg, folder = _linked_folder(app_id)
+    wp = cfg.get("webPreview") or {}
+    url = ensure_web_preview(folder, wp, say)
+    say("reading", "Finding every route in the code")
+    draft = scan_react_native(str(folder))
+    params = wp.get("routeParams") or {}
+    routes, meta = [], {}
+    for s in draft["screens"]:
+        route = re.sub(r"/\([^)]+\)", "", s.get("route") or "") or "/"     # (group) folders are not part of the URL
+        u = _route_url(route, params) if route else None
+        if not u or "[" in u or any(x["route"] == u for x in routes):
+            continue
+        routes.append({"name": s["name"], "route": u, "file": s.get("file")})
+        meta[s["name"]] = {**s, "route": u}
+    wf = folder / "wireframes"
+    shots = wf / "deep-scan-shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    vp = wp.get("viewport") or {"width": 390, "height": 844}
+    job = {"appRoot": str(folder), "baseUrl": url, "query": wp.get("query") or "", "viewport": vp, "routes": routes,
+           "dismiss": wp.get("dismiss") or [], "settleMs": wp.get("settleMs") or 1500, "shotsDir": str(shots),
+           "probeTaps": wp.get("probeTaps", True), "maxTaps": wp.get("maxTaps") or 25}
+    jp, op = wf / "deep-scan-job.json", wf / "deep-scan-raw.json"
+    jp.write_text(json.dumps(job, indent=1), "utf-8")
+    say("sorting", f"Rendering {len(routes)} screens in a headless browser")
+    proc = subprocess.Popen(["node", str(HERE / "deep_scan_web.mjs"), str(jp), str(op)], cwd=str(HERE),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    done = 0
+    for line in proc.stdout:
+        if line.startswith(("ok ", "fail ")):
+            done += 1
+            say("sorting", f"Rendered {done} of {len(routes)} screens ({line.split()[1]})")
+    if proc.wait() != 0 or not op.is_file():
+        raise RuntimeError("The headless crawl failed.")
+    crawl = json.loads(op.read_text("utf-8"))
+    spec = build_spec(crawl, meta, vp)
+    (wf / "scan-wireframe.json").write_text(json.dumps(spec, indent=1), "utf-8")
+    return {"routes": len(routes), "screens": len(spec["screens"]), "pressables": spec["deepScan"]["pressables"],
+            "skipped": len(draft["screens"]) - len(routes), "draft": draft}

@@ -15293,7 +15293,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
         try:
             from repo_import import approve_stack
             data = json.loads(raw_body.decode("utf-8") or "{}")
-            res = approve_stack(str(data.get("appId") or ""))
+            res = approve_stack(str(data.get("appId") or ""), bool(data.get("deep")))
             handler._send_bytes(200, "application/json", json.dumps({"ok": True, **res}).encode("utf-8"))
         except Exception as exc:
             handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))

@@ -1180,9 +1180,14 @@
         '<div class="note" id="fcScanNote">' + (approved ? 'Stack already approved. Press the button to scan the screens and components.' : (stack.notes || []).map(esc3).join(' ')) + '</div>' +
         '<div class="warn"><b>Token warning.</b> The scan itself runs on this server and uses no AI tokens. Drawing real screen layouts needs a layout file written from the code by an AI, and that is what uses tokens (a full run of this app took about 15% of a weekly allowance). If the layout file already exists it is reused without new AI work.</div>' +
         '<div class="err" id="fcScanErr"></div>' +
-        '<div class="row"><button class="btn" id="fcScanCancel">Not now</button><button class="btn pri" id="fcScanApprove">' + (approved ? 'Scan screens' : 'Approve stack and scan') + '</button></div>';
+        (stack.stack === 'react-native' ? '<div class="note" style="color:#c4b5fd"><b>Deep scan</b> renders every screen of the running web build in a headless browser, reads each element (position, size, text, colours, corners, borders) and taps every button to find where it goes. No AI tokens. Needs the app\'s web preview setting.</div>' : '') +
+        '<div class="row"><button class="btn" id="fcScanCancel">Not now</button>' +
+        (stack.stack === 'react-native' ? '<button class="btn" id="fcScanDeep" style="border-color:rgba(167,139,250,.6);color:#ddd6fe" title="Render every screen and tap every button (takes several minutes)">🔬 Deep scan</button>' : '') +
+        '<button class="btn pri" id="fcScanApprove">' + (approved ? 'Scan screens' : 'Approve stack and scan') + '</button></div>';
       document.getElementById('fcScanCancel').onclick = close;
-      document.getElementById('fcScanApprove').onclick = runScan;
+      document.getElementById('fcScanApprove').onclick = function () { runScan(false); };
+      var deepBtn = document.getElementById('fcScanDeep');
+      if (deepBtn) deepBtn.onclick = function () { runScan(true); };
       wireInstalls(stack);
     }
 
@@ -1237,7 +1242,7 @@
         (failed ? '<div class="err">' + esc3(st.stepText || '') + '</div>' : '<div class="live">' + esc3(done ? '' : (st.stepText || 'Starting…')) + '</div>') + sum +
         '<div class="row">' + btns + '</div>';
       var x = document.getElementById('fcScanCancel2'); if (x) x.onclick = close;
-      var a = document.getElementById('fcScanAgain'); if (a) a.onclick = runScan;
+      var a = document.getElementById('fcScanAgain'); if (a) a.onclick = function () { runScan(!!window.__fcLastDeep); };
       function go(pid) {
         close();
         var here = (typeof STUDIO_APP_ID === 'string' && STUDIO_APP_ID) || '';
@@ -1254,9 +1259,10 @@
         if (j.status === 'done' || j.status === 'failed') { clearInterval(timer); timer = null; }
       }).catch(function () { });
     }
-    function runScan() {
-      showRun({ status: 'scanning', step: 'reading', stepText: 'Starting…' });
-      fetch('/api/scan/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: appId }) })
+    function runScan(deep) {
+      window.__fcLastDeep = !!deep;
+      showRun({ status: 'scanning', step: 'reading', stepText: deep ? 'Starting the deep scan…' : 'Starting…' });
+      fetch('/api/scan/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: appId, deep: !!deep }) })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }); })
         .then(function (j) { if (typeof toast === 'function') toast(j.note, 'success'); try { if (typeof pollState === 'function') pollState(true); } catch (_) { } poll(); })
         .catch(function (err) { if (!closed) { if (timer) { clearInterval(timer); timer = null; } showRun({ status: 'failed', step: 'reading', stepText: String((err && err.message) || err) }); } });

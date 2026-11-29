@@ -185,7 +185,7 @@ def request_scan(app_id: str) -> dict:
             "note": "Stack detected. Confirm it to continue."}
 
 
-def approve_stack(app_id: str) -> dict:
+def approve_stack(app_id: str, deep: bool = False) -> dict:
     """The user confirmed the stack: store it on the app's manifest entry and mark phase 1 approved."""
     cfg, folder = _linked_folder(app_id)
     req_path = folder / "wireframes" / "scan-request.json"
@@ -193,7 +193,7 @@ def approve_stack(app_id: str) -> dict:
         raise ValueError("Run Scan first.")
     req = json.loads(req_path.read_text("utf-8"))
     if req.get("status") in ("stack-approved", "done", "failed") and "stack" in (json.loads(MANIFEST_PATH.read_text("utf-8"))["apps"].get(app_id) or {}):
-        return scan_screens(app_id)          # already approved earlier: just run the screens scan
+        return _start_screens(app_id, deep)  # already approved earlier: just run the screens scan
     if req.get("status") != "awaiting-stack-approval":
         raise ValueError("There is no stack waiting for approval.")
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
@@ -206,7 +206,17 @@ def approve_stack(app_id: str) -> dict:
     req["status"] = "stack-approved"
     req["approvedAt"] = int(time.time() * 1000)
     req_path.write_text(json.dumps(req, indent=2), "utf-8")
-    return scan_screens(app_id)
+    return _start_screens(app_id, deep)
+
+
+def _start_screens(app_id: str, deep: bool) -> dict:
+    """Normal scans run inline; a deep scan (headless render of every screen + tap probing) runs in the background."""
+    if not deep:
+        return scan_screens(app_id)
+    import threading
+    threading.Thread(target=scan_screens, args=(app_id, True), daemon=True).start()
+    return {"id": app_id, "status": "scanning", "deep": True,
+            "note": "Deep scan started: every screen is rendered and each button is tapped to find where it goes."}
 
 
 def _ensure_engine(cfg: dict) -> int:
@@ -226,7 +236,7 @@ def _ensure_engine(cfg: dict) -> int:
     raise RuntimeError(f"The engine did not start on port {port}.")
 
 
-def scan_screens(app_id: str) -> dict:
+def scan_screens(app_id: str, deep: bool = False) -> dict:
     """Phase 2: scan the screens and components from the code and write them into the app's wireframe (all Unreviewed).
     If <repo>/wireframes/scan-wireframe.json exists (a drawn layout spec), the screens are drawn from it; otherwise
     each screen and component is an empty placeholder frame."""
@@ -244,7 +254,15 @@ def scan_screens(app_id: str) -> dict:
 
     try:
         say("reading", "Reading the source code")
-        draft = scan_code(str(folder))
+        if deep:
+            from deep_scan import deep_scan
+            ds = deep_scan(app_id, say)
+            draft = ds["draft"]
+            # the deep spec has one frame per rendered route; keep the draft's screen list in step with it
+            say("sorting", f"Rendered {ds['screens']} screens, {ds['pressables']} tappable controls"
+                + (f", {ds['skipped']} dynamic routes skipped (set webPreview.routeParams)" if ds["skipped"] else ""))
+        else:
+            draft = scan_code(str(folder))
         (wf / "scan-draft.json").write_text(json.dumps(draft, indent=2), "utf-8")
         say("sorting", f"Found {draft['counts']['screens']} screen functions and {draft['counts']['components']} component functions")
         say("engine", "Starting the app's wireframe engine")
