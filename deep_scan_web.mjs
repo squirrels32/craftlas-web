@@ -31,7 +31,9 @@ function findChromium() {
 }
 
 // Runs inside the page: walk visible elements and keep the ones that draw something (text, fill, border, image, pressable).
-function extract(maxNodes) {
+function extract(arg) {
+  const maxNodes = typeof arg === 'object' ? (arg.max || 900) : (arg || 900);
+  const rootSel = typeof arg === 'object' ? arg.root : null;
   const out = [];
   const vw = window.innerWidth;
   const rgbHex = (c) => {
@@ -76,7 +78,8 @@ function extract(maxNodes) {
     if (el.tagName === 'svg') return;
     for (const c of el.children) walk(c, myId, depth + 1, inPress || press);
   }
-  walk(document.body, 0, 0, false);
+  const rootEl = rootSel ? (Array.from(document.querySelectorAll(rootSel)).pop() || document.body) : document.body;
+  walk(rootEl, 0, 0, false);
   return { nodes: out, scrollHeight: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight), url: location.href, title: document.title };
 }
 
@@ -119,7 +122,11 @@ for (const r of job.routes) {
           const after = page.url();
           const dialogs = await page.locator('[role="dialog"], [aria-modal="true"]').count().catch(() => 0);
           if (after !== before) { const u = new URL(after); n.tap = { result: 'navigate', path: u.pathname }; }
-          else if (dialogs > dialogsBefore) n.tap = { result: 'dialog' };
+          else if (dialogs > dialogsBefore) {
+            // capture the popup itself so it can be drawn as an overlay frame
+            const dlg = await page.evaluate(extract, { max: 400, root: '[role="dialog"], [aria-modal="true"]' }).catch(() => null);
+            n.tap = { result: 'dialog', dialog: dlg ? dlg.nodes : null };
+          }
           else n.tap = { result: 'same' };
         } catch (e) { n.tap = { result: 'error' }; }
       }

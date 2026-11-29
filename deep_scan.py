@@ -65,18 +65,13 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
     """DOM nodes → nested spec frames. Pressables get unique names and @self / navigate links."""
     screens, links, n_press = [], [], 0
     route_to_screen = {m["route"]: name for name, m in screens_meta.items()}
-    for r in crawl.get("routes") or []:
-        if r.get("error") or not r.get("nodes"):
-            continue
-        name = r["name"]
-        meta = screens_meta.get(name, {})
-        nodes = r["nodes"]
-        by_id = {n["id"]: n for n in nodes}
+    overlays = []                       # (overlay frame name, dialog nodes) found by the tap probe
+
+    def convert(name, nodes, W, H):
+        nonlocal n_press
         kids = {}
         for n in nodes:
             kids.setdefault(n["parent"], []).append(n)
-        H = max(int(viewport.get("height") or 844), min(int(r.get("scrollHeight") or 0), 2 * int(viewport.get("height") or 844)))
-        W = int(viewport.get("width") or 390)
         used = {}
 
         def uniq(base):
@@ -111,7 +106,13 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                     tgt = route_to_screen.get(tap.get("path")) or route_to_screen.get((tap.get("path") or "").rstrip("/"))
                 if not tgt and href.startswith("/"):
                     tgt = route_to_screen.get(href.split("?")[0])
-                links.append({"from": f"{name} › {nm}", "to": tgt or "@self", "action": "navigate",
+                act = "navigate"
+                if not tgt and tap.get("result") == "dialog" and tap.get("dialog"):
+                    tgt = f"{name} › {lab[:30]} · Modal"
+                    act = "openOverlay"
+                    if not any(o[0] == tgt for o in overlays):
+                        overlays.append((tgt, tap["dialog"], name))
+                links.append({"from": f"{name} › {nm}", "to": tgt or "@self", "action": act,
                               "probe": tap.get("result") or ("href" if href else "none"), "path": tap.get("path")})
                 node = {"type": "frame", "name": f"{name} › {nm}", "x": x, "y": y, "w": w, "h": h}
             elif txt and not ch and not n.get("fill") and not n.get("stroke"):
@@ -135,15 +136,97 @@ def build_spec(crawl: dict, screens_meta: dict, viewport: dict) -> dict:
                 node["children"] = ch
             return node
 
-        roots = [c for c in (conv(n, 0, 0, 0) for n in kids.get(0, [])) if c]
+        return [c for c in (conv(n, 0, 0, 0) for n in kids.get(0, [])) if c]
+
+    for r in crawl.get("routes") or []:
+        if r.get("error") or not r.get("nodes"):
+            continue
+        name = r["name"]
+        meta = screens_meta.get(name, {})
+        nodes = r["nodes"]
+        H = max(int(viewport.get("height") or 844), min(int(r.get("scrollHeight") or 0), 2 * int(viewport.get("height") or 844)))
+        W = int(viewport.get("width") or 390)
+        roots = convert(name, nodes, W, H)
         bg = next((n.get("fill") for n in nodes if n["w"] >= W - 2 and n["h"] >= 300 and _hex(n.get("fill"))), "#0B0F17")
         screens.append({"name": name, "source": meta.get("file", ""), "confidence": "high",
                         "notes": f"Deep scan of the web render of {r.get('finalUrl') or r.get('url')} at {W}×{viewport.get('height')}."
                                  + (f" Redirected from {r['route']}." if r.get("finalUrl") and r["route"] not in r["finalUrl"] else "")
                                  + " Check Platform.OS branches and native chrome (tab bar / stack header) against a phone.",
                         "width": W, "height": H, "fill": bg, "children": roots, "route": r.get("route"), "shot": r.get("shot")})
+    # popups → overlay frames (named "… · Modal" so Play opens them as overlays)
+    for oname, dnodes, parent in overlays:
+        roots0 = [n for n in dnodes if n["parent"] == 0]
+        if not roots0:
+            continue
+        rt = max(roots0, key=lambda n: n["w"] * n["h"])
+        ox, oy = rt["x"], rt["y"]
+        shifted = [{**n, "x": n["x"] - ox, "y": n["y"] - oy} for n in dnodes]
+        W2, H2 = max(40, rt["w"]), max(40, rt["h"])
+        screens.append({"name": oname, "source": screens_meta.get(parent, {}).get("file", ""), "confidence": "high",
+                        "notes": f"Popup opened from {parent} (found by the tap probe).", "width": W2, "height": H2,
+                        "fill": _hex(rt.get("fill")) or "#1F2937", "children": convert(oname, shifted, W2, H2)})
     return {"screens": screens, "components": [], "links": links, "notInteractive": [], "deepScan": {"pressables": n_press}}
 
+
+
+# ---- Native chrome the web render hides: bottom tab bars from expo-router <Tabs> layouts ----
+def tab_layouts(folder: Path) -> list:
+    """[{prefix, tabs: [{route, title}], active, inactive, bg}] from every app/**/_layout with <Tabs>."""
+    out = []
+    app = folder / "app"
+    for lay in list(app.rglob("_layout.tsx")) + list(app.rglob("_layout.jsx")):
+        t = lay.read_text("utf-8", errors="replace")
+        if "<Tabs" not in t:
+            continue
+        rel = lay.parent.relative_to(app).as_posix()
+        prefix = "/" + re.sub(r"(^|/)\([^)]+\)", "", rel).strip("/") if rel != "." else "/"
+        prefix = re.sub(r"/+", "/", prefix)
+        tabs = []
+        for m in re.finditer(r"<Tabs\.Screen\b(.*?)(?:\n\s*/>|\}\}\s*/>|</Tabs\.Screen>)", t, re.S):
+            blk = m.group(1)
+            nm = re.search(r'name=["\']([^"\']+)["\']', blk)
+            if not nm:
+                continue
+            if re.search(r"^\s*href:\s*null\s*,?\s*$", blk, re.M):
+                continue                                    # hidden tab (unconditional href: null on its own line)
+            title = re.search(r"title:\s*['\"]([^'\"]+)['\"]", blk)
+            leaf = nm.group(1)
+            route = (prefix.rstrip("/") + ("" if leaf == "index" else "/" + leaf)) or "/"
+            tabs.append({"route": route or "/", "title": title.group(1) if title else leaf})
+        col = lambda key, d: (re.search(key + r":\s*['\"](#[0-9a-fA-F]{6})['\"]", t) or [None, d])[1].upper()
+        bg = re.search(r"tabBarStyle:\s*\{[^}]*backgroundColor:\s*['\"](#[0-9a-fA-F]{6})", t)
+        if tabs:
+            out.append({"prefix": prefix, "tabs": tabs, "active": col("tabBarActiveTintColor", "#FFFFFF"),
+                        "inactive": col("tabBarInactiveTintColor", "#9CA3AF"), "bg": (bg.group(1) if bg else "#111827").upper(),
+                        "file": lay.relative_to(folder).as_posix()})
+    return out
+
+
+def add_tab_bars(spec: dict, layouts: list, route_to_screen: dict, viewport: dict) -> int:
+    added = 0
+    W, VH = int(viewport.get("width") or 390), int(viewport.get("height") or 844)
+    for sc in spec["screens"]:
+        r = sc.get("route")
+        lay = next((L for L in layouts if any(tb["route"] == r for tb in L["tabs"])), None)
+        if not lay:
+            continue
+        n = len(lay["tabs"]); bw = W / n; y = min(int(sc["height"]), VH) - 64
+        items = []
+        for i, tb in enumerate(lay["tabs"]):
+            on = tb["route"] == r
+            nm = f"{sc['name']} › Tab bar · {tb['title']}"
+            items.append({"type": "frame", "name": nm, "x": round(i * bw), "y": 0, "w": round(bw), "h": 64, "children": [
+                {"type": "ellipse", "name": "icon", "x": round(bw / 2 - 11), "y": 10, "w": 22, "h": 22, "fill": lay["active"] if on else lay["inactive"]},
+                {"type": "text", "name": tb["title"], "x": 4, "y": 38, "w": round(bw - 8), "h": 16, "text": tb["title"], "fontSize": 11,
+                 "bold": on, "color": lay["active"] if on else lay["inactive"]}]})
+            dest = route_to_screen.get(tb["route"])
+            if dest and not on:
+                spec["links"].append({"from": nm, "to": dest, "action": "navigate", "probe": "tab-layout"})
+        sc["children"].append({"type": "frame", "name": "Native tab bar (from " + lay["file"] + ")", "x": 0, "y": y, "w": W, "h": 64,
+                               "fill": lay["bg"], "children": items})
+        sc["notes"] = sc.get("notes", "") + " Bottom tab bar drawn from the tab layout (hidden on web)."
+        added += 1
+    return added
 
 def deep_scan(app_id: str, say=lambda *_: None) -> dict:
     from repo_import import _linked_folder
@@ -184,6 +267,11 @@ def deep_scan(app_id: str, say=lambda *_: None) -> dict:
         raise RuntimeError(f"The headless crawl failed (exit {rc}) before rendering any screen.")
     crawl = json.loads(op.read_text("utf-8"))
     spec = build_spec(crawl, meta, vp)
+    try:
+        nb = add_tab_bars(spec, tab_layouts(folder), {m["route"]: n for n, m in meta.items()}, vp)
+        say("sorting", f"Added the native bottom tab bar to {nb} screens")
+    except Exception as exc:
+        say("sorting", f"Tab bars skipped: {exc}")
     (wf / "scan-wireframe.json").write_text(json.dumps(spec, indent=1), "utf-8")
     return {"routes": len(routes), "screens": len(spec["screens"]), "pressables": spec["deepScan"]["pressables"],
             "skipped": len(draft["screens"]) - len(routes), "draft": draft}
