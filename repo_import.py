@@ -230,7 +230,7 @@ def scan_screens(app_id: str) -> dict:
     """Phase 2: scan the screens and components from the code and write them into the app's wireframe (all Unreviewed).
     If <repo>/wireframes/scan-wireframe.json exists (a drawn layout spec), the screens are drawn from it; otherwise
     each screen and component is an empty placeholder frame."""
-    from repo_scan import scan_compose, apply_draft, apply_spec
+    from repo_scan import scan_code, apply_draft, apply_spec
     cfg, folder = _linked_folder(app_id)
     wf = folder / "wireframes"
     req_path = wf / "scan-request.json"
@@ -243,8 +243,8 @@ def scan_screens(app_id: str) -> dict:
         req_path.write_text(json.dumps(req, indent=2), "utf-8")
 
     try:
-        say("reading", "Reading the Kotlin sources")
-        draft = scan_compose(str(folder))
+        say("reading", "Reading the source code")
+        draft = scan_code(str(folder))
         (wf / "scan-draft.json").write_text(json.dumps(draft, indent=2), "utf-8")
         say("sorting", f"Found {draft['counts']['screens']} screen functions and {draft['counts']['components']} component functions")
         say("engine", "Starting the app's wireframe engine")
@@ -462,3 +462,68 @@ def ai_config_set(app_id: str, provider: str, key: str | None) -> dict:
         json.dump(allc, f, indent=2)
     os.chmod(_AI_KEYS, 0o600)
     return ai_config_get(app_id)
+
+
+# ---- Toolchain installs offered by the stack check (each runs as its own systemd job, logged) ----
+INSTALL_ACTIONS = {
+    # Node: installs the newest release of the required major next to the system Node (/usr/local/bin wins on PATH;
+    # services that pin /usr/bin/node keep their version).
+    "node": {"label": "Install newer Node.js", "cmd": lambda folder, need: ["bash", "-lc",
+             f"set -e; command -v n >/dev/null || npm install -g n; n {(need.split('.')[0] or 'lts') if need else 'lts'}; hash -r; /usr/local/bin/node -v"]},
+    "deps": {"label": "Install dependencies", "cmd": lambda folder, need: ["bash", "-lc",
+             f"set -e; cd '{folder}'; if [ -f bun.lockb ] || [ -f bun.lock ]; then bun install; elif [ -f yarn.lock ]; then yarn install; "
+             f"elif [ -f pnpm-lock.yaml ]; then pnpm install; else npm install; fi"]},
+    "pm-bun": {"label": "Install bun", "cmd": lambda folder, need: ["bash", "-lc", "npm install -g bun && bun --version"]},
+    "pm-yarn": {"label": "Install yarn", "cmd": lambda folder, need: ["bash", "-lc", "npm install -g yarn && yarn --version"]},
+    "pm-pnpm": {"label": "Install pnpm", "cmd": lambda folder, need: ["bash", "-lc", "npm install -g pnpm && pnpm --version"]},
+}
+
+
+def _install_state(folder: Path) -> Path:
+    return folder / "wireframes" / "toolchain-install.json"
+
+
+def install_start(app_id: str, action: str) -> dict:
+    import subprocess
+    from repo_scan import detect_stack
+    cfg, folder = _linked_folder(app_id)
+    if action not in INSTALL_ACTIONS:
+        raise ValueError("Unknown install action.")
+    st_p = _install_state(folder)
+    st = json.loads(st_p.read_text("utf-8")) if st_p.is_file() else {}
+    cur = st.get(action) or {}
+    if cur.get("state") == "running" and subprocess.run(["systemctl", "is-active", "--quiet", cur.get("unit", "")]).returncode == 0:
+        raise ValueError("That install is already running.")
+    need = ""
+    for c in detect_stack(str(folder)).get("compat") or []:
+        if c.get("install") == action:
+            need = str(c.get("required") or "")
+    unit = f"app-install-{app_id}-{action}-{int(time.time())}"
+    log = folder / "wireframes" / f"toolchain-{action}.log"
+    (folder / "wireframes").mkdir(exist_ok=True)
+    subprocess.run(["systemd-run", "--collect", "--quiet", f"--unit={unit}", f"--working-directory={folder}",
+                    "-p", f"StandardOutput=file:{log}", "-p", f"StandardError=file:{log}",
+                    *INSTALL_ACTIONS[action]["cmd"](str(folder), need)], check=True, timeout=30)
+    st[action] = {"state": "running", "unit": unit, "log": str(log), "startedAt": int(time.time() * 1000)}
+    st_p.write_text(json.dumps(st, indent=1), "utf-8")
+    return {"id": app_id, "action": action, **st[action]}
+
+
+def install_status(app_id: str) -> dict:
+    import subprocess
+    cfg, folder = _linked_folder(app_id)
+    st_p = _install_state(folder)
+    st = json.loads(st_p.read_text("utf-8")) if st_p.is_file() else {}
+    changed = False
+    for a, j in st.items():
+        if j.get("state") == "running" and subprocess.run(["systemctl", "is-active", "--quiet", j.get("unit", "")]).returncode != 0:
+            res = subprocess.run(["systemctl", "show", j["unit"], "-p", "Result", "--value"], capture_output=True, text=True).stdout.strip()
+            j["state"] = "failed" if res and res != "success" else "done"
+            changed = True
+        try:
+            j["tail"] = Path(j["log"]).read_text("utf-8", errors="replace")[-1200:]
+        except Exception:
+            j["tail"] = ""
+    if changed:
+        st_p.write_text(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != "tail"} for k, v in st.items()}, indent=1), "utf-8")
+    return {"id": app_id, "installs": st}

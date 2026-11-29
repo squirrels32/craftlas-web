@@ -10,6 +10,74 @@ COMPOSABLE = re.compile(r"@Composable\b(?:\s*@\w+(?:\([^)]*\))?)*\s*(?:(?:privat
 SCAN_PAGES = ("Scan · Screens", "Scan · Components")
 
 
+_RN_SKIP = ("node_modules", "/android/", "/ios/", "/build/", "/dist/", "/.expo/", "__tests__", "/e2e/", ".test.", ".spec.", ".d.ts")
+_RN_COMP = re.compile(r"(?:export\s+(?:default\s+)?)?(?:function\s+([A-Z]\w*)\s*\(|(?:const|let)\s+([A-Z]\w*)\s*(?::\s*[\w.<>\[\], ]+)?=\s*(?:React\.)?(?:memo\(|forwardRef\()?\s*(?:\([^)]*\)|\w+)\s*=>)")
+
+
+def scan_react_native(folder: str) -> dict:
+    """React Native / Expo: screens = expo-router route files under app/ (or files named *Screen); components =
+    capitalised function components in .tsx/.jsx, with JSX usage counts (<Name ...>) across the source."""
+    root = Path(folder)
+    files = [f for f in root.rglob("*") if f.suffix in (".tsx", ".jsx", ".ts", ".js") and f.is_file()
+             and not any(x in "/" + f.relative_to(root).as_posix() for x in _RN_SKIP)]
+    if not files:
+        raise ValueError("No React Native sources (.tsx/.jsx) found.")
+    texts = {f: f.read_text("utf-8", errors="replace") for f in files}
+    rel = lambda f: f.relative_to(root).as_posix()
+    screens, comps = [], {}
+    app_dir = root / "app"
+    for f in sorted(texts):
+        r = rel(f)
+        if f.suffix not in (".tsx", ".jsx", ".js", ".ts"):
+            continue
+        name_stem = f.stem
+        is_route = app_dir.is_dir() and r.startswith("app/") and not name_stem.startswith("+") and name_stem != "_layout" and f.suffix in (".tsx", ".jsx", ".js")
+        if is_route:
+            route = "/" + r[4:].rsplit(".", 1)[0]
+            route = re.sub(r"/index$", "", route) or "/"
+            pretty = re.sub(r"\(([^)]+)\)/?", "", route).strip("/") or "home"
+            nm_s = pretty.replace("/", " / ")
+            if any(x["name"] == nm_s for x in screens):
+                nm_s += f" ({route})"
+            screens.append({"name": nm_s, "route": route, "file": r, "line": 1, "uses": 0,
+                            "confidence": "high", "reason": "expo-router route file"})
+            continue
+        for m in _RN_COMP.finditer(texts[f]):
+            nm = m.group(1) or m.group(2)
+            if not nm:
+                continue
+            line = texts[f].count("\n", 0, m.start()) + 1
+            if nm.endswith("Screen") and not app_dir.is_dir():
+                screens.append({"name": nm, "file": r, "line": line, "uses": 0, "confidence": "medium", "reason": "named like a screen"})
+            else:
+                comps.setdefault(nm, {"name": nm, "file": r, "line": line})
+    components = []
+    for nm, d in sorted(comps.items(), key=lambda kv: kv[1]["file"]):
+        pat = re.compile(r"<" + re.escape(nm) + r"[\s/>]")
+        hits, fh = 0, set()
+        for f, t in texts.items():
+            n = len(pat.findall(t))
+            if n:
+                hits += n; fh.add(rel(f))
+        conf = "high" if hits >= 3 else ("medium" if hits == 2 else "low")
+        why = f"used {hits} times in {len(fh)} files" if hits else "no JSX usages found: check it"
+        components.append({**d, "uses": hits, "confidence": conf, "reason": why})
+    return {"app": root.name, "generatedAt": int(time.time() * 1000), "stack": "react-native",
+            "screens": screens, "components": components,
+            "counts": {"screens": len(screens), "components": len(components),
+                       "lowConfidence": sum(1 for x in screens + components if x["confidence"] == "low")}}
+
+
+def scan_code(folder: str) -> dict:
+    """Pick the scanner from the detected stack (the stack check runs first and is shown to the user)."""
+    st = detect_stack(folder).get("stack")
+    if st == "react-native":
+        return scan_react_native(folder)
+    if st == "compose":
+        return scan_compose(folder)
+    raise ValueError("This stack isn't supported by the scanner yet. Supported: Jetpack Compose (Android), React Native / Expo.")
+
+
 def scan_compose(folder: str) -> dict:
     root = Path(folder) / "app" / "src" / "main"
     files = sorted(root.rglob("*.kt")) if root.is_dir() else []
@@ -163,14 +231,43 @@ def detect_stack(folder: str) -> dict:
         put("device", "Android TV (leanback)", "app/src/main/AndroidManifest.xml")
     if "flutter" in gtext.lower() or (root / "pubspec.yaml").is_file():
         notes.append("Flutter or Dart markers found; not analysed by this scanner yet.")
+    pkg = {}
     if (root / "package.json").is_file():
-        notes.append("A package.json is present; JavaScript build not analysed by this scanner yet.")
+        try:
+            pkg = json.loads(_read(root / "package.json") or "{}")
+        except Exception:
+            pkg = {}
+    deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+    if deps:
+        def dv(n):
+            return re.sub(r"^[^\d]*", "", str(deps.get(n) or ""))
+        if "react-native" in deps:
+            put("platform", "React Native" + (" (Expo)" if "expo" in deps else ""), "package.json")
+            put("ui", "React Native components (JSX)", "package.json")
+            put("reactNative", dv("react-native"), "package.json")
+        elif "react" in deps:
+            put("platform", "Web (React)", "package.json")
+        if "expo" in deps:
+            put("expoSdk", dv("expo"), "package.json")
+        if "expo-router" in deps:
+            put("navigation", "expo-router " + dv("expo-router") + " (file-based routes in app/)", "package.json")
+        elif "@react-navigation/native" in deps:
+            put("navigation", "React Navigation " + dv("@react-navigation/native"), "package.json")
+        put("language", "TypeScript" if ("typescript" in deps or (root / "tsconfig.json").is_file()) else "JavaScript", "package.json")
+        pm = "bun" if ((root / "bun.lockb").is_file() or (root / "bun.lock").is_file()) else ("yarn" if (root / "yarn.lock").is_file()
+             else ("pnpm" if (root / "pnpm-lock.yaml").is_file() else "npm"))
+        put("buildTool", f"{pm} (package.json)", "lockfile")
+        if (pkg.get("engines") or {}).get("node"):
+            put("nodeRequired", pkg["engines"]["node"], "package.json engines")
+        if (root / "android").is_dir():
+            notes.append("Native android/ project present (Expo prebuild): an Android SDK + JDK are needed to build an APK.")
 
     def tomlver(key):
         m = re.search(rf'^\s*{re.escape(key)}\s*=\s*"([^"]+)"', toml, re.M)
         return m.group(1) if m else ""
-    put("buildTool", "Gradle " + (re.search(r"gradle-([\d.]+)-", wrapper).group(1) if re.search(r"gradle-([\d.]+)-", wrapper) else "?"),
-        "gradle/wrapper/gradle-wrapper.properties")
+    if "buildTool" not in fields and wrapper:
+        put("buildTool", "Gradle " + (re.search(r"gradle-([\d.]+)-", wrapper).group(1) if re.search(r"gradle-([\d.]+)-", wrapper) else "?"),
+            "gradle/wrapper/gradle-wrapper.properties")
     if tomlver("agp"):
         put("androidGradlePlugin", tomlver("agp"), "gradle/libs.versions.toml")
     if tomlver("kotlin"):
@@ -208,18 +305,54 @@ def detect_stack(folder: str) -> dict:
     if activities:
         put("activities", activities, "app/src/main/AndroidManifest.xml")
 
-    compat = toolchain_compat(fields)
+    compat = toolchain_compat(fields, root)
     fields_list = [{"key": k, **v} for k, v in fields.items()]
     return {"app": root.name, "generatedAt": int(time.time() * 1000), "fields": fields_list, "notes": notes, "compat": compat,
-            "confidence": "high" if {"language", "platform", "buildTool"} <= set(fields) else "low"}
+            "confidence": "high" if {"language", "platform", "buildTool"} <= set(fields) else "low",
+            "stack": "react-native" if "React Native" in str((fields.get("platform") or {}).get("value", "")) else
+                     ("compose" if (fields.get("ui") or {}).get("value") == "Jetpack Compose" else "unknown")}
 
 
 def _version_key(v: str):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
 
 
-def toolchain_compat(fields: dict) -> list:
-    """What this server has installed, compared with the app's stack. Lets the AI see when a newer version is available."""
+def _cmd_version(cmd: list) -> str:
+    import subprocess
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout.strip().splitlines()[0]
+    except Exception:
+        return ""
+
+
+# Node versions each Expo SDK needs (from Expo's release notes); used when package.json has no "engines".
+_EXPO_NODE_MIN = {54: "20.19.4", 53: "20.18.0", 52: "18.18.0", 51: "18.18.0"}
+
+
+def toolchain_compat(fields: dict, root: Path | None = None) -> list:
+    """What this server has installed, compared with the app's stack. Each missing piece carries an `install` action id
+    the Studio can run (see repo_import.INSTALL_ACTIONS)."""
+    out = []
+    if root is not None and "buildTool" in fields and "package.json" in str(fields["buildTool"]["value"]):
+        pm = str(fields["buildTool"]["value"]).split()[0]
+        node = _cmd_version(["node", "-v"]).lstrip("v")
+        need = ""
+        if "nodeRequired" in fields:
+            need = re.sub(r"^[^\d]*", "", str(fields["nodeRequired"]["value"]))
+        elif "expoSdk" in fields:
+            need = _EXPO_NODE_MIN.get(int((re.findall(r"\d+", str(fields["expoSdk"]["value"])) or [0])[0]), "")
+        ok = bool(node) and (not need or _version_key(node) >= _version_key(need))
+        out.append({"item": "Node.js", "current": node or "not installed", "required": need or "any", "installedHere": ok,
+                    "higherAvailable": [], "install": None if ok else "node",
+                    "note": ("OK." if ok else f"This app needs Node {need}+ (installed: {node or 'none'}). Install a newer Node to build/run it.")})
+        pmv = _cmd_version([pm, "--version"])
+        out.append({"item": pm, "current": pmv or "not installed", "installedHere": bool(pmv), "higherAvailable": [],
+                    "install": None if pmv else f"pm-{pm}", "note": "OK." if pmv else f"{pm} is not installed here."})
+        nm = (root / "node_modules").is_dir() and any((root / "node_modules").iterdir())
+        out.append({"item": "Dependencies (node_modules)", "current": "installed" if nm else "missing", "installedHere": nm,
+                    "higherAvailable": [], "install": None if nm else "deps",
+                    "note": "Installed." if nm else f"Run `{pm} install` in the app folder (the scanner itself only reads code)."})
+        return out
     out = []
     home = Path.home()
     gradle_dists = sorted((home / ".gradle" / "wrapper" / "dists").glob("gradle-*-bin"))

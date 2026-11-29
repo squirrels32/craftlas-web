@@ -1115,7 +1115,7 @@
   }
   // ---- Scan review: phase 1 (the stack). Shown after a scan; confirm the stack to save it. ----
   function esc3(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
-  var FIELD_LABEL = { language: 'Language', ui: 'UI', platform: 'Platform', device: 'Device', buildTool: 'Build tool',
+  var FIELD_LABEL = { reactNative: 'React Native', expoSdk: 'Expo SDK', navigation: 'Navigation', nodeRequired: 'Node required', language: 'Language', ui: 'UI', platform: 'Platform', device: 'Device', buildTool: 'Build tool',
     androidGradlePlugin: 'Android Gradle Plugin', kotlin: 'Kotlin', compileSdk: 'compileSdk', targetSdk: 'targetSdk', minSdk: 'minSdk',
     applicationId: 'Application ID', versionName: 'Version', libraries: 'Libraries', activities: 'Activities' };
   var SCAN_STEPS = [['reading', 'Read the code'], ['sorting', 'Sort screens and components'], ['engine', 'Start the wireframe engine'],
@@ -1167,7 +1167,11 @@
         rows.push('<div class="r"><div class="k">' + esc3(FIELD_LABEL[f.key] || f.key) + '</div><div class="v">' + esc3(v) + '<span class="src">' + esc3(f.source) + '</span></div></div>');
       });
       (stack.compat || []).forEach(function (c) {
-        rows.push('<div class="r"><div class="k">Version: ' + esc3(c.item) + '</div><div class="v">' + esc3(String(c.current)) + '<span class="src">' + esc3(c.note) + '</span></div></div>');
+        var bad = c.installedHere === false;
+        rows.push('<div class="r"><div class="k">' + (bad ? '⚠ ' : '✓ ') + esc3(c.item) + '</div><div class="v">' + esc3(String(c.current)) + (c.required && c.required !== 'any' ? ' <span style="color:#64748b">(needs ' + esc3(c.required) + '+)</span>' : '') +
+          '<span class="src">' + esc3(c.note) + '</span>' +
+          (c.install ? '<div class="fc-inst" data-inst="' + esc3(c.install) + '" style="margin-top:6px;display:flex;gap:8px;align-items:center"><button class="btn" data-inst-btn="' + esc3(c.install) + '" style="height:28px;padding:0 12px;border-color:rgba(56,189,248,.5);color:#7dd3fc">⬇ Install</button><span class="fc-inst-st" style="font-size:11px;color:#94a3b8"></span></div>' : '') +
+          '</div></div>');
       });
       var approved = status === 'stack-approved' || status === 'done' || status === 'failed';
       box.innerHTML = '<span class="phase">Scan · step 1 of 2</span><h3>Confirm the stack</h3>' +
@@ -1179,6 +1183,35 @@
         '<div class="row"><button class="btn" id="fcScanCancel">Not now</button><button class="btn pri" id="fcScanApprove">' + (approved ? 'Scan screens' : 'Approve stack and scan') + '</button></div>';
       document.getElementById('fcScanCancel').onclick = close;
       document.getElementById('fcScanApprove').onclick = runScan;
+      wireInstalls(stack);
+    }
+
+    // Toolchain installs: each missing piece of the stack gets an Install button (runs on the server, logged)
+    function wireInstalls(stack) {
+      var tmr = null;
+      function paint(j) {
+        var any = false;
+        Object.keys((j && j.installs) || {}).forEach(function (a) {
+          var x = j.installs[a], row = box.querySelector('[data-inst="' + a + '"]'); if (!row) return;
+          var st = row.querySelector('.fc-inst-st'), b = row.querySelector('button');
+          if (x.state === 'running') { any = true; b.disabled = true; b.textContent = '⏳ Installing…'; st.textContent = (x.tail || '').split('\n').filter(Boolean).slice(-1)[0] || ''; }
+          else if (x.state === 'done') { b.disabled = true; b.textContent = '✓ Installed'; st.textContent = 'Re-open Scan to re-check the stack.'; }
+          else if (x.state === 'failed') { b.disabled = false; b.textContent = '↻ Retry install'; st.innerHTML = '<span style="color:#fca5a5">Failed:</span> ' + esc3((x.tail || '').split('\n').filter(Boolean).slice(-2).join(' · ')); }
+        });
+        if (any && !closed) tmr = setTimeout(poll, 3000);
+      }
+      function poll() { fetch('/api/scan/install-status?appId=' + encodeURIComponent(appId), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(paint).catch(function () {}); }
+      box.querySelectorAll('[data-inst-btn]').forEach(function (b) {
+        b.onclick = function () {
+          var a = b.getAttribute('data-inst-btn');
+          var warn = a === 'node' ? 'Install a newer Node.js on this server?\nIt goes into /usr/local/bin (used by builds and terminals). Services that pin /usr/bin/node keep their version.' : (a === 'deps' ? 'Install this app\'s dependencies (npm/bun install in the app folder)?' : 'Install ' + a.replace('pm-', '') + ' globally?');
+          if (!confirm(warn)) return;
+          b.disabled = true; b.textContent = 'Starting…';
+          fetch('/api/scan/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appId: appId, action: a }) })
+            .then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) { alert(j.error || 'Could not start'); b.disabled = false; b.textContent = '⬇ Install'; } poll(); });
+        };
+      });
+      poll();
     }
 
     // ---------- screen 2: the scan running, then its result ----------

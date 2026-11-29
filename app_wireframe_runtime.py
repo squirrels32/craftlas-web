@@ -15104,7 +15104,7 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             engine_ref._iso_png_cache.clear()
         return handled
 
-    if not (path.startswith("/api/console/") or path.startswith("/api/viewport/") or path.startswith("/api/studios/") or path == "/api/notes" or path in ("/api/import/local", "/api/import/browse", "/api/scan/start", "/api/scan/status", "/api/scan/approve", "/api/scan/review", "/api/scan/review-image", "/api/scan/devices", "/api/scan/device-request", "/api/ai/config", "/api/sync/changes", "/api/sync/accept", "/api/sync/git", "/api/sync/git-diff", "/api/sync/git-commit", "/api/sync/git-push", "/api/sync/release", "/api/sync/release-start", "/api/sync/verify", "/api/sync/mark-applied")):
+    if not (path.startswith("/api/console/") or path.startswith("/api/viewport/") or path.startswith("/api/studios/") or path == "/api/notes" or path in ("/api/import/local", "/api/import/browse", "/api/scan/start", "/api/scan/status", "/api/scan/approve", "/api/scan/review", "/api/scan/review-image", "/api/scan/devices", "/api/scan/device-request", "/api/scan/install", "/api/scan/install-status", "/api/ai/config", "/api/sync/changes", "/api/sync/accept", "/api/sync/git", "/api/sync/git-diff", "/api/sync/git-commit", "/api/sync/git-push", "/api/sync/release", "/api/sync/release-start", "/api/sync/verify", "/api/sync/mark-applied")):
         return False
 
     if method == "OPTIONS":
@@ -15148,6 +15148,20 @@ def handle_console_http_route(handler, method: str, parsed, qs: dict, default_di
             handler._send_bytes(200, ctype, body)
         except Exception as exc:
             handler._send_bytes(404, "text/plain", str(exc).encode("utf-8"))
+        return True
+
+    if path in ("/api/scan/install", "/api/scan/install-status"):
+        try:
+            import repo_import as _ri
+            if path == "/api/scan/install-status":
+                out = _ri.install_status(str((qs.get("appId") or [""])[0]))
+            else:
+                length = int(handler.headers.get("Content-Length", "0"))
+                data = json.loads((handler.rfile.read(length) if length > 0 else b"{}").decode("utf-8") or "{}")
+                out = _ri.install_start(str(data.get("appId") or ""), str(data.get("action") or ""))
+            handler._send_bytes(200, "application/json", json.dumps({"ok": True, **out}).encode("utf-8"))
+        except Exception as exc:
+            handler._send_bytes(400, "application/json", json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
         return True
 
     if path == "/api/scan/devices" and method == "GET":
